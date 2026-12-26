@@ -11,6 +11,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
 
         public ScannedType(TypeService service, TypeDef _t, int maxGenericParameters = int.MaxValue) : base(service) {
             TargetType = _t;
+            Module = _t.Module;
             MaxGenericParameters = maxGenericParameters;
         }
 
@@ -31,6 +32,8 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
             foreach (var generic in Generics.Values.OrderBy(g => g.Number)) {
                 TargetType.GenericParameters.Add(generic);
             }
+
+            ApplyGenericConstraints();
 
             foreach (var field in TargetType.Fields) {
                 if (field.IsLiteral)

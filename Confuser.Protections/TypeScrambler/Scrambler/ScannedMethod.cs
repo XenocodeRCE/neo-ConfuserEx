@@ -17,6 +17,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         public ScannedMethod(TypeService service, MethodDef target, int maxGenericParameters = int.MaxValue) : base(service) {
 
             TargetMethod = target;
+            Module = target.Module;
             MaxGenericParameters = maxGenericParameters;
 
             GenericCount = (ushort)TargetMethod.GenericParameters.Count();
@@ -69,6 +70,8 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
             foreach (var generic in Generics.Values.OrderBy(g => g.Number)) {
                 TargetMethod.GenericParameters.Add(generic);
             }
+
+            ApplyGenericConstraints();
 
             if (TargetMethod.HasBody)
             {

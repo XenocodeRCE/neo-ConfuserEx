@@ -1,3 +1,4 @@
+using Confuser.Core.Services;
 ﻿using Confuser.Renamer;
 using dnlib.DotNet;
 using System;
@@ -14,6 +15,8 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         }
 
         public TypeService Service { get; private set; }
+        public ModuleDef Module { get; protected set; }
+        public bool AddGenericConstraints { get; set; }
         internal Dictionary<string, GenericParam> Generics = new Dictionary<string, GenericParam>();
         public List<TypeSig> TrueTypes = new List<TypeSig>();
         public ushort GenericCount  {get;set;}
@@ -23,6 +26,55 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         protected virtual TypeSig NormalizeType(TypeSig t) => t;
 
         protected virtual GenericSig CreateGenericSignature(GenericParam gp) => new GenericMVar(gp.Number);
+
+        public void ShuffleGenerics(RandomGenerator random) {
+            if (random == null || TrueTypes.Count <= 1 || Generics.Count != TrueTypes.Count)
+                return;
+
+            var ordered = Generics.Values.OrderBy(g => g.Number).ToList();
+            if (ordered.Count != TrueTypes.Count)
+                return;
+
+            var pairs = new List<KeyValuePair<GenericParam, TypeSig>>(ordered.Count);
+            for (int i = 0; i < ordered.Count; i++) {
+                pairs.Add(new KeyValuePair<GenericParam, TypeSig>(ordered[i], TrueTypes[i]));
+            }
+
+            random.Shuffle(pairs);
+            ushort baseNumber = ordered[0].Number;
+            for (int i = 0; i < pairs.Count; i++) {
+                pairs[i].Key.Number = (ushort)(baseNumber + i);
+                TrueTypes[i] = pairs[i].Value;
+            }
+        }
+
+        protected void ApplyGenericConstraints() {
+            if (!AddGenericConstraints)
+                return;
+
+            var ordered = Generics.Values.OrderBy(g => g.Number).ToList();
+            for (int i = 0; i < ordered.Count && i < TrueTypes.Count; i++) {
+                var generic = ordered[i];
+                var trueType = TrueTypes[i];
+                if (trueType == null)
+                    continue;
+
+                if (trueType.IsValueType) {
+                    if (!IsNullableType(trueType))
+                        generic.Flags |= GenericParamAttributes.NotNullableValueTypeConstraint;
+                } else {
+                    generic.Flags |= GenericParamAttributes.ReferenceTypeConstraint;
+                }
+            }
+        }
+
+        static bool IsNullableType(TypeSig type) {
+            var genericInst = type as GenericInstSig;
+            if (genericInst == null)
+                return false;
+            var def = genericInst.GenericType.TypeDefOrRef;
+            return def != null && def.FullName == "System.Nullable`1";
+        }
 
         static bool IsOpenGeneric(TypeSig t) {
             var tdr = t as TypeDefOrRefSig;

@@ -172,6 +172,30 @@ namespace Confuser.Protections.TypeScramble {
                 return ReferenceEquals(element, ptr.Next) ? t : new PtrSig(element);
             }
 
+            var modReq = t as CModReqdSig;
+            if (modReq != null) {
+                var next = NormalizeTypeSig(modReq.Next, contextType);
+                var modifier = NormalizeTypeDefOrRef(modReq.Modifier, contextType);
+                return ReferenceEquals(next, modReq.Next) && ReferenceEquals(modifier, modReq.Modifier)
+                    ? t
+                    : new CModReqdSig(modifier, next);
+            }
+
+            var modOpt = t as CModOptSig;
+            if (modOpt != null) {
+                var next = NormalizeTypeSig(modOpt.Next, contextType);
+                var modifier = NormalizeTypeDefOrRef(modOpt.Modifier, contextType);
+                return ReferenceEquals(next, modOpt.Next) && ReferenceEquals(modifier, modOpt.Modifier)
+                    ? t
+                    : new CModOptSig(modifier, next);
+            }
+
+            var pinned = t as PinnedSig;
+            if (pinned != null) {
+                var next = NormalizeTypeSig(pinned.Next, contextType);
+                return ReferenceEquals(next, pinned.Next) ? t : new PinnedSig(next);
+            }
+
             var tdr = t as TypeDefOrRefSig;
             if (tdr != null) {
                 var def = ResolveLocalTypeDef(tdr);

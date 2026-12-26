@@ -1,4 +1,5 @@
 ﻿using Confuser.Core;
+using Confuser.Core.Services;
 using Confuser.Protections.TypeScramble.Scrambler;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
@@ -12,6 +13,15 @@ namespace Confuser.Protections.TypeScramble {
     class AnalyzePhase : ProtectionPhase {
 
         const int DefaultMaxGenericParameters = 128;
+        const int DefaultGenericNoise = 2;
+
+        class ScrambleSettings {
+            public int MaxGenericParameters;
+            public bool ShuffleGenerics;
+            public int GenericNoise;
+            public bool GenericConstraints;
+            public bool ScramblePublic;
+        }
 
         public AnalyzePhase(TypeScrambleProtection parent) : base(parent){
         }
@@ -42,21 +52,32 @@ namespace Confuser.Protections.TypeScramble {
 
             IEnumerable<TypeDef> types = parameters.Targets.OfType<TypeDef>()
                 .OrderBy(t => t.MDToken.Raw);
+            var settingsByType = new Dictionary<ScannedType, ScrambleSettings>();
 
             foreach (TypeDef type in types.WithProgress(context.Logger)) {
-                if (!CanScrambleType(type, derivedTypes))
+                var settings = GetSettings(context, parameters, type);
+                if (!CanScrambleType(type, derivedTypes, settings.ScramblePublic))
                     continue;
 
-                int maxGenericParameters = GetMaxGenericParameters(context, parameters, type);
-                var scanned = new ScannedType(service, type, maxGenericParameters);
+                var scanned = new ScannedType(service, type, settings.MaxGenericParameters);
+                scanned.AddGenericConstraints = settings.GenericConstraints;
                 scanned.Scan();
-                if (scanned.IsScrambled)
+                if (scanned.IsScrambled) {
                     candidates.Add(scanned);
+                    settingsByType[scanned] = settings;
+                }
                 context.CheckCancellation();
             }
 
             foreach (var scanned in FilterAcyclic(candidates)) {
                 service.AddScannedItem(scanned);
+                var settings = settingsByType[scanned];
+                if (scanned.IsScrambled) {
+                    if (settings.GenericNoise > 0)
+                        AddNoiseGenerics(scanned, settings.GenericNoise);
+                    if (settings.ShuffleGenerics)
+                        scanned.ShuffleGenerics(GetRandom(context, scanned));
+                }
                 context.CheckCancellation();
             }
         }
@@ -149,25 +170,27 @@ namespace Confuser.Protections.TypeScramble {
             }
         }
 
-        static bool CanScrambleType(TypeDef type, ISet<TypeDef> derivedTypes) {
+        static bool CanScrambleType(TypeDef type, ISet<TypeDef> derivedTypes, bool scramblePublic) {
             if (type == null || type.Module == null)
                 return false;
             if (type.IsNested || type.NestedTypes.Count > 0)
                 return false;
-            if (type.IsInterface || type.IsEnum || type.IsDelegate || type.IsValueType)
+            if (type.IsInterface || type.IsEnum || type.IsDelegate)
                 return false;
             if (type.HasGenericParameters)
                 return false;
-            if (type.IsPublic)
+            if (!scramblePublic && type.IsPublic)
                 return false;
             if (type.CustomAttributes.Count > 0)
                 return false;
             if (type.Interfaces.Count > 0)
                 return false;
-            if (type.Events.Count > 0)
+            if (type.IsValueType) {
+                if (type.BaseType == null || type.BaseType.FullName != "System.ValueType")
+                    return false;
+            } else if (type.BaseType == null || type.BaseType.FullName != "System.Object") {
                 return false;
-            if (type.BaseType == null || type.BaseType.FullName != "System.Object")
-                return false;
+            }
             if (type.IsAbstract && !type.IsSealed)
                 return false;
             if (type.IsExplicitLayout || type.IsImport)
@@ -198,7 +221,7 @@ namespace Confuser.Protections.TypeScramble {
         static bool HasUnsupportedType(TypeSig sig) {
             if (sig == null)
                 return true;
-            if (sig.IsByRef || sig.IsPointer || sig is FnPtrSig)
+            if (sig.IsByRef || sig.IsPointer || sig is FnPtrSig || sig is ModifierSig || sig is PinnedSig)
                 return true;
 
             var genericInst = sig as GenericInstSig;
@@ -217,19 +240,83 @@ namespace Confuser.Protections.TypeScramble {
             return false;
         }
 
-        static int GetMaxGenericParameters(ConfuserContext context, ProtectionParameters parameters, IDnlibDef target) {
+        static ScrambleSettings GetSettings(ConfuserContext context, ProtectionParameters parameters, IDnlibDef target) {
+            var settings = new ScrambleSettings();
+
             int maxGenericParameters = parameters.GetParameter<int>(context, target, "maxGenericParams", DefaultMaxGenericParameters);
             if (maxGenericParameters < 0)
                 maxGenericParameters = DefaultMaxGenericParameters;
             if (maxGenericParameters > ushort.MaxValue)
                 maxGenericParameters = ushort.MaxValue;
-            return maxGenericParameters;
+            settings.MaxGenericParameters = maxGenericParameters;
+
+            settings.ShuffleGenerics = parameters.GetParameter<bool>(context, target, "shuffleGenerics", true);
+
+            int noise = parameters.GetParameter<int>(context, target, "genericNoise", DefaultGenericNoise);
+            if (noise < 0)
+                noise = 0;
+            if (noise > 1024)
+                noise = 1024;
+            settings.GenericNoise = noise;
+
+            string mode = parameters.GetParameter<string>(context, target, "mode", null);
+            bool? explicitConstraints = parameters.GetParameter<bool?>(context, target, "genericConstraints", null);
+            bool defaultConstraints = mode != null && string.Equals(mode, "verifiable", StringComparison.OrdinalIgnoreCase);
+            settings.GenericConstraints = explicitConstraints.HasValue ? explicitConstraints.Value : defaultConstraints;
+            settings.ScramblePublic = parameters.GetParameter<bool>(context, target, "scramblePublic", false);
+            return settings;
+        }
+
+        static void AddNoiseGenerics(ScannedItem item, int count) {
+            if (item == null || item.Module == null || count <= 0)
+                return;
+
+            var corLib = item.Module.CorLibTypes;
+            var candidates = new TypeSig[] {
+                corLib.Object, corLib.String, corLib.Boolean, corLib.Char,
+                corLib.SByte, corLib.Byte, corLib.Int16, corLib.UInt16,
+                corLib.Int32, corLib.UInt32, corLib.Int64, corLib.UInt64,
+                corLib.Single, corLib.Double, corLib.IntPtr, corLib.UIntPtr
+            };
+
+            int added = 0;
+            foreach (var candidate in candidates) {
+                if (added >= count || item.Generics.Count >= item.MaxGenericParameters)
+                    break;
+                if (item.RegisterGeneric(candidate))
+                    added++;
+            }
+        }
+
+        static RandomGenerator GetRandom(ConfuserContext context, ScannedItem item) {
+            var randomService = context.Registry.GetService<IRandomService>();
+            string id = "TypeScrambler:" + item.Module.Mvid + ":" + item.GetToken().Raw;
+            return randomService.GetRandomGenerator(id);
+        }
+
+        static bool IsMethodVisibleOutsideAssembly(MethodDef method) {
+            if (method == null || method.DeclaringType == null)
+                return true;
+
+            var type = method.DeclaringType;
+            while (type != null) {
+                if (type.IsNested) {
+                    if (!type.IsNestedPublic)
+                        return false;
+                } else if (!type.IsPublic) {
+                    return false;
+                }
+                type = type.DeclaringType;
+            }
+
+            return method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly;
         }
 
         private void CreateGenericsForMethods(ConfuserContext context, ProtectionParameters parameters) {
             TypeService service = context.Registry.GetService<TypeService>();
             var scannedMethods = new List<ScannedMethod>();
             var scannedByMethod = new Dictionary<MethodDef, ScannedMethod>();
+            var settingsByMethod = new Dictionary<ScannedMethod, ScrambleSettings>();
 
             IEnumerable<MethodDef> methods = parameters.Targets.OfType<MethodDef>()
                 .OrderBy(m => m.MDToken.Raw);
@@ -240,16 +327,30 @@ namespace Confuser.Protections.TypeScramble {
                 if (!CanScrambleMethod(method))
                     continue;
 
-                int maxGenericParameters = GetMaxGenericParameters(context, parameters, method);
+                var settings = GetSettings(context, parameters, method);
+                if (!settings.ScramblePublic && IsMethodVisibleOutsideAssembly(method))
+                    continue;
 
-                var scanned = new ScannedMethod(service, method, maxGenericParameters);
+                var scanned = new ScannedMethod(service, method, settings.MaxGenericParameters);
+                scanned.AddGenericConstraints = settings.GenericConstraints;
                 service.AddScannedItem(scanned);
                 scannedMethods.Add(scanned);
                 scannedByMethod[method] = scanned;
+                settingsByMethod[scanned] = settings;
                 context.CheckCancellation();
             }
 
             PropagateTrueTypes(scannedMethods, scannedByMethod);
+
+            foreach (var scanned in scannedMethods) {
+                var settings = settingsByMethod[scanned];
+                if (!scanned.IsScrambled)
+                    continue;
+                if (settings.GenericNoise > 0)
+                    AddNoiseGenerics(scanned, settings.GenericNoise);
+                if (settings.ShuffleGenerics)
+                    scanned.ShuffleGenerics(GetRandom(context, scanned));
+            }
         }
 
         static void PropagateTrueTypes(IList<ScannedMethod> scannedMethods, IDictionary<MethodDef, ScannedMethod> scannedByMethod) {
