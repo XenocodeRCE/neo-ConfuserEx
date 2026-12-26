@@ -131,6 +131,7 @@
     <Compile Include="TypeScrambler\Scrambler\Rewriter\Instructions\MethodDefInstructionRewriter.cs" />
     <Compile Include="TypeScrambler\Scrambler\Rewriter\Instructions\TypeDefInstructionRewriter.cs" />
     <Compile Include="TypeScrambler\Scrambler\Rewriter\Instructions\TypeRefInstructionRewriter.cs" />
+    <Compile Include="TypeScrambler\Scrambler\ModuleTypeRewriter.cs" />
     <Compile Include="TypeScrambler\Scrambler\ScannedItem.cs" />
     <Compile Include="TypeScrambler\Scrambler\ScannedMethod.cs" />
     <Compile Include="TypeScrambler\Scrambler\ScannedType.cs" />

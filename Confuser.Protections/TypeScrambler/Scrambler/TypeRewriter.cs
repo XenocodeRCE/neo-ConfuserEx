@@ -30,8 +30,17 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
 
         public void ApplyGeterics() => Service.PrepairItems(); // Apply generics to sigs
 
+        public void RewriteTypes() {
+            if (!Service.HasScannedTypes)
+                return;
+
+            var moduleRewriter = new ModuleTypeRewriter(Service);
+            foreach (var module in context.Modules) {
+                moduleRewriter.Rewrite(module);
+            }
+        }
+
         public void ImportCode(ModuleDef md) {
-          //  ObjectCreationFactory.Import(md);
         }
 
         public void Process(MethodDef method) {

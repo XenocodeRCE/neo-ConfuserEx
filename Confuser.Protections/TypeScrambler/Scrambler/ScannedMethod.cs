@@ -14,7 +14,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
 
         ContextAnalyzerFactory analyzers;
 
-        public ScannedMethod(TypeService service, MethodDef target, int maxGenericParameters = int.MaxValue) {
+        public ScannedMethod(TypeService service, MethodDef target, int maxGenericParameters = int.MaxValue) : base(service) {
 
             TargetMethod = target;
             MaxGenericParameters = maxGenericParameters;
@@ -27,6 +27,10 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
                 new MethodSpecAnalyzer()
             };
 
+        }
+
+        protected override TypeSig NormalizeType(TypeSig t) {
+            return Service == null ? t : Service.NormalizeTypeSig(t, null);
         }
 
         public override void Scan() {
@@ -95,7 +99,9 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         }
 
         public override ClassOrValueTypeSig GetTarget() {
-            return TargetMethod.DeclaringType.TryGetClassOrValueTypeSig();
+            if (TargetMethod.DeclaringType.IsValueType)
+                return new ValueTypeSig(TargetMethod.DeclaringType);
+            return new ClassSig(TargetMethod.DeclaringType);
         }
     }
 }

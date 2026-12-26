@@ -9,23 +9,32 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
     public class ScannedType : ScannedItem {
         public TypeDef TargetType { get; private set; }
 
-        public ScannedType(TypeDef _t) {
+        public ScannedType(TypeService service, TypeDef _t, int maxGenericParameters = int.MaxValue) : base(service) {
             TargetType = _t;
+            MaxGenericParameters = maxGenericParameters;
         }
+
+        protected override GenericSig CreateGenericSignature(GenericParam gp) => new GenericVar(gp.Number);
 
         public override void Scan() {
             foreach(var field in TargetType.Fields) {
+                if (field.IsLiteral)
+                    continue;
                 RegisterGeneric(field.FieldType);
             }
         }
 
         public override void PrepairGenerics() {
-            foreach (var generic in Generics.Values) {
+            if (Generics.Count == 0)
+                return;
+
+            foreach (var generic in Generics.Values.OrderBy(g => g.Number)) {
                 TargetType.GenericParameters.Add(generic);
             }
 
-
             foreach (var field in TargetType.Fields) {
+                if (field.IsLiteral)
+                    continue;
                 field.FieldType = ConvertToGenericIfAvalible(field.FieldType);
             }
         }
@@ -33,7 +42,9 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         public override MDToken GetToken() => TargetType.MDToken;
 
         public override ClassOrValueTypeSig GetTarget() {
-            return TargetType.TryGetClassOrValueTypeSig();
+            if (TargetType.IsValueType)
+                return new ValueTypeSig(TargetType);
+            return new ClassSig(TargetType);
         }
     }
 }

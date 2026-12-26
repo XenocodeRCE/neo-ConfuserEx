@@ -21,6 +21,7 @@ namespace Confuser.Protections.TypeScramble {
 
             var rewriter = new TypeRewriter(context);
             rewriter.ApplyGeterics();
+            rewriter.RewriteTypes();
 
             foreach (IDnlibDef def in parameters.Targets.WithProgress(context.Logger)) {
 

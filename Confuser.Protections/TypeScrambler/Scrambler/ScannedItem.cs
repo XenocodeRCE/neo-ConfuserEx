@@ -9,11 +9,20 @@ using System.Threading.Tasks;
 namespace Confuser.Protections.TypeScramble.Scrambler {
     public abstract class ScannedItem {
 
+        protected ScannedItem(TypeService service) {
+            Service = service;
+        }
+
+        public TypeService Service { get; private set; }
         internal Dictionary<string, GenericParam> Generics = new Dictionary<string, GenericParam>();
         public List<TypeSig> TrueTypes = new List<TypeSig>();
         public ushort GenericCount  {get;set;}
         public int MaxGenericParameters { get; set; } = int.MaxValue;
         public bool IsScrambled { get { return Generics.Count > 0; } }
+
+        protected virtual TypeSig NormalizeType(TypeSig t) => t;
+
+        protected virtual GenericSig CreateGenericSignature(GenericParam gp) => new GenericMVar(gp.Number);
 
         static bool IsOpenGeneric(TypeSig t) {
             var tdr = t as TypeDefOrRefSig;
@@ -70,6 +79,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         }
 
         public bool RegisterGeneric(TypeSig t) {
+            t = NormalizeType(t);
             if (t == null || t.IsSingleOrMultiDimensionalArray || t.IsByRef || t.IsPointer)
                 return false;
             if (t.ContainsGenericParameter || IsOpenGeneric(t))
@@ -104,7 +114,11 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
             return changed;
         }
 
-        public GenericMVar GetGeneric(TypeSig t) {
+        public GenericSig GetGeneric(TypeSig t) {
+            return GetGenericFromNormalized(NormalizeType(t));
+        }
+
+        protected GenericSig GetGenericFromNormalized(TypeSig t) {
             GenericParam gp = null;
 
             if (t == null || t.ContainsGenericParameter || t.IsByRef || t.IsPointer)
@@ -124,7 +138,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
             string key = GetTypeKey(t);
             if (key != null && Generics.TryGetValue(key, out gp))
             {
-                return new GenericMVar(gp.Number);
+                return CreateGenericSignature(gp);
             }
             else
             {
@@ -134,17 +148,17 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         }
 
         public TypeSig ConvertToGenericIfAvalible(TypeSig t) {
-
-            TypeSig newSig = GetGeneric(t);
-            if(newSig != null && t.IsSingleOrMultiDimensionalArray) {
-                var tarr = t as SZArraySig;
+            TypeSig normalized = NormalizeType(t);
+            TypeSig newSig = GetGenericFromNormalized(normalized);
+            if(newSig != null && normalized.IsSingleOrMultiDimensionalArray) {
+                var tarr = normalized as SZArraySig;
                 if(tarr == null) {
                     newSig = null;
                 } else {
                     newSig = new SZArraySig(newSig);
                 }
             }
-            return newSig ?? t;
+            return newSig ?? normalized;
         }
 
         public GenericInstMethodSig CreateGenericMethodSig(ScannedItem from) {

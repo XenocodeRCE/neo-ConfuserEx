@@ -13,7 +13,10 @@ namespace Confuser.Protections.TypeScramble.Scrambler.Rewriter.Instructions {
             if (t == null || !t.IsScrambled) {
                 return;
             }
-            body[index].Operand = new TypeSpecUser(t.CreateGenericTypeSig(service.GetItem(method.DeclaringType.MDToken)));
+
+            var normalized = service.NormalizeTypeDefOrRef(operand, method.DeclaringType);
+            if (!ReferenceEquals(normalized, operand))
+                body[index].Operand = normalized;
         }
     }
 }

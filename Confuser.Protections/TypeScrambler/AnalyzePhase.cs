@@ -22,22 +22,208 @@ namespace Confuser.Protections.TypeScramble {
 
         protected override void Execute(ConfuserContext context, ProtectionParameters parameters) {
 
-            //CreateGenericsForTypes(context, parameters.Targets.OfType<TypeDef>().WithProgress(context.Logger));
-
+            CreateGenericsForTypes(context, parameters);
             CreateGenericsForMethods(context, parameters);
         }
 
 
-        private void CreateGenericsForTypes(ConfuserContext context, IEnumerable<TypeDef> types) {
+        private void CreateGenericsForTypes(ConfuserContext context, ProtectionParameters parameters) {
             TypeService service = context.Registry.GetService<TypeService>();
+            var candidates = new List<ScannedType>();
 
-            foreach (TypeDef type in types) {
-                if(type.Module.EntryPoint.DeclaringType != type) {
-                    service.AddScannedItem(new ScannedType(type));
-                    context.CheckCancellation();
+            var derivedTypes = new HashSet<TypeDef>();
+            foreach (var module in context.Modules) {
+                foreach (var type in module.GetTypes()) {
+                    var baseDef = type.BaseType as TypeDef;
+                    if (baseDef != null)
+                        derivedTypes.Add(baseDef);
                 }
-                
             }
+
+            IEnumerable<TypeDef> types = parameters.Targets.OfType<TypeDef>()
+                .OrderBy(t => t.MDToken.Raw);
+
+            foreach (TypeDef type in types.WithProgress(context.Logger)) {
+                if (!CanScrambleType(type, derivedTypes))
+                    continue;
+
+                int maxGenericParameters = GetMaxGenericParameters(context, parameters, type);
+                var scanned = new ScannedType(service, type, maxGenericParameters);
+                scanned.Scan();
+                if (scanned.IsScrambled)
+                    candidates.Add(scanned);
+                context.CheckCancellation();
+            }
+
+            foreach (var scanned in FilterAcyclic(candidates)) {
+                service.AddScannedItem(scanned);
+                context.CheckCancellation();
+            }
+        }
+
+        private static List<ScannedType> FilterAcyclic(IList<ScannedType> candidates) {
+            if (candidates.Count == 0)
+                return new List<ScannedType>();
+
+            var byType = new Dictionary<TypeDef, ScannedType>();
+            foreach (var candidate in candidates) {
+                byType[candidate.TargetType] = candidate;
+            }
+
+            var dependencies = new Dictionary<ScannedType, HashSet<ScannedType>>();
+            foreach (var candidate in candidates) {
+                var deps = new HashSet<ScannedType>();
+                foreach (var trueType in candidate.TrueTypes) {
+                    CollectCandidateTypes(trueType, byType, deps);
+                }
+                dependencies[candidate] = deps;
+            }
+
+            var cyclic = new HashSet<ScannedType>();
+            foreach (var start in candidates) {
+                var visited = new HashSet<ScannedType>();
+                var stack = new Stack<ScannedType>();
+                foreach (var dep in dependencies[start]) {
+                    stack.Push(dep);
+                }
+
+                bool inCycle = false;
+                while (stack.Count > 0) {
+                    var current = stack.Pop();
+                    if (current == start) {
+                        inCycle = true;
+                        break;
+                    }
+                    if (!visited.Add(current))
+                        continue;
+                    foreach (var dep in dependencies[current]) {
+                        stack.Push(dep);
+                    }
+                }
+
+                if (inCycle)
+                    cyclic.Add(start);
+            }
+
+            return candidates.Where(c => !cyclic.Contains(c)).ToList();
+        }
+
+        private static void CollectCandidateTypes(TypeSig sig, IDictionary<TypeDef, ScannedType> byType, ISet<ScannedType> result) {
+            if (sig == null)
+                return;
+
+            var genericInst = sig as GenericInstSig;
+            if (genericInst != null) {
+                CollectCandidateTypes(genericInst.GenericType, byType, result);
+                foreach (var arg in genericInst.GenericArguments) {
+                    CollectCandidateTypes(arg, byType, result);
+                }
+                return;
+            }
+
+            var nonLeaf = sig as NonLeafSig;
+            if (nonLeaf != null) {
+                CollectCandidateTypes(nonLeaf.Next, byType, result);
+                return;
+            }
+
+            var typeDefOrRef = sig as TypeDefOrRefSig;
+            if (typeDefOrRef != null) {
+                var def = typeDefOrRef.TypeDefOrRef as TypeDef;
+                if (def == null) {
+                    var typeRef = typeDefOrRef.TypeDefOrRef as TypeRef;
+                    if (typeRef != null && (typeRef.ResolutionScope is ModuleDef || typeRef.ResolutionScope is ModuleRef)) {
+                        try {
+                            def = typeRef.ResolveTypeDef();
+                        } catch {
+                            def = null;
+                        }
+                    }
+                }
+
+                if (def != null) {
+                    ScannedType scanned;
+                    if (byType.TryGetValue(def, out scanned))
+                        result.Add(scanned);
+                }
+            }
+        }
+
+        static bool CanScrambleType(TypeDef type, ISet<TypeDef> derivedTypes) {
+            if (type == null || type.Module == null)
+                return false;
+            if (type.IsNested || type.NestedTypes.Count > 0)
+                return false;
+            if (type.IsInterface || type.IsEnum || type.IsDelegate || type.IsValueType)
+                return false;
+            if (type.HasGenericParameters)
+                return false;
+            if (type.IsPublic)
+                return false;
+            if (type.CustomAttributes.Count > 0)
+                return false;
+            if (type.Interfaces.Count > 0)
+                return false;
+            if (type.Events.Count > 0)
+                return false;
+            if (type.BaseType == null || type.BaseType.FullName != "System.Object")
+                return false;
+            if (type.IsAbstract && !type.IsSealed)
+                return false;
+            if (type.IsExplicitLayout || type.IsImport)
+                return false;
+            if (type.Module.EntryPoint != null && type.Module.EntryPoint.DeclaringType == type)
+                return false;
+            if (derivedTypes.Contains(type))
+                return false;
+            if (type.Methods.Any(m => m.IsVirtual || m.IsAbstract || m.IsPinvokeImpl || !m.IsManaged))
+                return false;
+
+            bool hasField = false;
+            foreach (var field in type.Fields) {
+                if (field.IsLiteral)
+                    continue;
+                hasField = true;
+                if (field.HasFieldRVA || field.HasFieldMarshal)
+                    return false;
+                if (field.FieldType == null || field.FieldType.ContainsGenericParameter)
+                    return false;
+                if (HasUnsupportedType(field.FieldType))
+                    return false;
+            }
+
+            return hasField;
+        }
+
+        static bool HasUnsupportedType(TypeSig sig) {
+            if (sig == null)
+                return true;
+            if (sig.IsByRef || sig.IsPointer || sig is FnPtrSig)
+                return true;
+
+            var genericInst = sig as GenericInstSig;
+            if (genericInst != null) {
+                foreach (var arg in genericInst.GenericArguments) {
+                    if (HasUnsupportedType(arg))
+                        return true;
+                }
+                return false;
+            }
+
+            var nonLeaf = sig as NonLeafSig;
+            if (nonLeaf != null)
+                return HasUnsupportedType(nonLeaf.Next);
+
+            return false;
+        }
+
+        static int GetMaxGenericParameters(ConfuserContext context, ProtectionParameters parameters, IDnlibDef target) {
+            int maxGenericParameters = parameters.GetParameter<int>(context, target, "maxGenericParams", DefaultMaxGenericParameters);
+            if (maxGenericParameters < 0)
+                maxGenericParameters = DefaultMaxGenericParameters;
+            if (maxGenericParameters > ushort.MaxValue)
+                maxGenericParameters = ushort.MaxValue;
+            return maxGenericParameters;
         }
 
         private void CreateGenericsForMethods(ConfuserContext context, ProtectionParameters parameters) {
@@ -49,14 +235,12 @@ namespace Confuser.Protections.TypeScramble {
                 .OrderBy(m => m.MDToken.Raw);
 
             foreach(MethodDef method in methods.WithProgress(context.Logger)) {
+                if (service.IsTypeScrambled(method.DeclaringType))
+                    continue;
                 if (!CanScrambleMethod(method))
                     continue;
 
-                int maxGenericParameters = parameters.GetParameter<int>(context, method, "maxGenericParams", DefaultMaxGenericParameters);
-                if (maxGenericParameters < 0)
-                    maxGenericParameters = DefaultMaxGenericParameters;
-                if (maxGenericParameters > ushort.MaxValue)
-                    maxGenericParameters = ushort.MaxValue;
+                int maxGenericParameters = GetMaxGenericParameters(context, parameters, method);
 
                 var scanned = new ScannedMethod(service, method, maxGenericParameters);
                 service.AddScannedItem(scanned);
