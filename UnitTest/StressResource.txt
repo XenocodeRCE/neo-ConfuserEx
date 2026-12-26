@@ -1,0 +1,7 @@
+neo-ConfuserEx UnitTest embedded resource
+-----------------------------------------
+line-01: The quick brown fox jumps over the lazy dog.
+line-02: 0123456789 abcdefghijklmnopqrstuvwxyz
+line-03: pack my box with five dozen liquor jugs
+line-04: Sphinx of black quartz, judge my vow
+line-05: end-of-resource

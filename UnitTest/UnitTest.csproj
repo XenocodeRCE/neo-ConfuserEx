@@ -8,9 +8,10 @@
     <OutputType>Exe</OutputType>
     <RootNamespace>UnitTest</RootNamespace>
     <AssemblyName>UnitTest</AssemblyName>
-    <TargetFrameworkVersion>v4.6.1</TargetFrameworkVersion>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <TargetFrameworkProfile />
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
     <PlatformTarget>AnyCPU</PlatformTarget>
@@ -45,6 +46,21 @@
     <Compile Include="GenericTest.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="StressHarness.cs" />
+    <Compile Include="Tests\AsyncIteratorTests.cs" />
+    <Compile Include="Tests\CallTests.cs" />
+    <Compile Include="Tests\ConstantTests.cs" />
+    <Compile Include="Tests\ControlFlowTests.cs" />
+    <Compile Include="Tests\GenericTests.cs" />
+    <Compile Include="Tests\RuntimeTests.cs" />
+    <Compile Include="Tests\StringTests.cs" />
+    <Compile Include="Tests\TestTypes.cs" />
+    <Compile Include="Tests\TypeTests.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="StressResource.txt">
+      <LogicalName>UnitTest.StressResource.txt</LogicalName>
+    </EmbeddedResource>
   </ItemGroup>
   <ItemGroup>
     <None Include="App.config" />
