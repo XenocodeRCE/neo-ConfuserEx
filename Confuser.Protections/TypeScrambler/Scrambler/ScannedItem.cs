@@ -12,6 +12,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         internal Dictionary<string, GenericParam> Generics = new Dictionary<string, GenericParam>();
         public List<TypeSig> TrueTypes = new List<TypeSig>();
         public ushort GenericCount  {get;set;}
+        public int MaxGenericParameters { get; set; } = int.MaxValue;
         public bool IsScrambled { get { return Generics.Count > 0; } }
 
         static bool IsOpenGeneric(TypeSig t) {
@@ -79,15 +80,28 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
             string key = GetTypeKey(t);
             if (key == null)
                 return false;
-
-            if (!Generics.ContainsKey(key)) {
-                Generics.Add(key, new GenericParamUser(GenericCount++, GenericParamAttributes.NoSpecialConstraint, "koi"));
-                TrueTypes.Add(t);
-                return true;
-            } else {
+            if (Generics.ContainsKey(key))
                 return false;
+            if (Generics.Count >= MaxGenericParameters)
+                return false;
+
+            Generics.Add(key, new GenericParamUser(GenericCount++, GenericParamAttributes.NoSpecialConstraint, "koi"));
+            TrueTypes.Add(t);
+            return true;
+        }
+
+        public bool PropagateTypesFrom(ScannedItem other) {
+            if (other == null || other == this)
+                return false;
+
+            bool changed = false;
+            foreach (var t in other.TrueTypes.ToList()) {
+                if (Generics.Count >= MaxGenericParameters)
+                    break;
+                if (RegisterGeneric(t))
+                    changed = true;
             }
-            
+            return changed;
         }
 
         public GenericMVar GetGeneric(TypeSig t) {

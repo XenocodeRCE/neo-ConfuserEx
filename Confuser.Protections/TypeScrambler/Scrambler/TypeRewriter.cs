@@ -23,7 +23,6 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
 
             RewriteFactory = new InstructionRewriterFactory() {
                 new MethodDefInstructionRewriter(),
-                new MemberRefInstructionRewriter(),
                 new TypeRefInstructionRewriter(),
                 new TypeDefInstructionRewriter()
             };

@@ -11,6 +11,8 @@ using System.Threading.Tasks;
 namespace Confuser.Protections.TypeScramble {
     class AnalyzePhase : ProtectionPhase {
 
+        const int DefaultMaxGenericParameters = 128;
+
         public AnalyzePhase(TypeScrambleProtection parent) : base(parent){
         }
 
@@ -22,11 +24,7 @@ namespace Confuser.Protections.TypeScramble {
 
             //CreateGenericsForTypes(context, parameters.Targets.OfType<TypeDef>().WithProgress(context.Logger));
 
-            CreateGenericsForMethods(context, parameters.Targets.OfType<MethodDef>()
-                .OrderBy(x => 
-                x?.Parameters?.Count ?? 0 + 
-                x.Body?.Variables?.Count ?? 0)
-                .WithProgress(context.Logger));
+            CreateGenericsForMethods(context, parameters);
         }
 
 
@@ -42,25 +40,77 @@ namespace Confuser.Protections.TypeScramble {
             }
         }
 
-        private void CreateGenericsForMethods(ConfuserContext context, IEnumerable<MethodDef> methods) {
+        private void CreateGenericsForMethods(ConfuserContext context, ProtectionParameters parameters) {
             TypeService service = context.Registry.GetService<TypeService>();
+            var scannedMethods = new List<ScannedMethod>();
+            var scannedByMethod = new Dictionary<MethodDef, ScannedMethod>();
 
-            foreach(MethodDef method in methods) {
-                
-                /*
-                context.Logger.DebugFormat("[{0}]", method.Name);
-                if (method.HasBody) {
-                    foreach(var i in method.Body.Instructions) {
-                        context.Logger.DebugFormat("{0} - {1} : {2}", i.OpCode, i?.Operand?.GetType().ToString() ?? "NULL", i.Operand);
-                    }
-                }*/
-                
+            IEnumerable<MethodDef> methods = parameters.Targets.OfType<MethodDef>()
+                .OrderBy(m => m.MDToken.Raw);
 
-                if (CanScrambleMethod(method)) {
-                    service.AddScannedItem(new ScannedMethod(service, method));
-                    context.CheckCancellation();
-                }
+            foreach(MethodDef method in methods.WithProgress(context.Logger)) {
+                if (!CanScrambleMethod(method))
+                    continue;
+
+                int maxGenericParameters = parameters.GetParameter<int>(context, method, "maxGenericParams", DefaultMaxGenericParameters);
+                if (maxGenericParameters < 0)
+                    maxGenericParameters = DefaultMaxGenericParameters;
+                if (maxGenericParameters > ushort.MaxValue)
+                    maxGenericParameters = ushort.MaxValue;
+
+                var scanned = new ScannedMethod(service, method, maxGenericParameters);
+                service.AddScannedItem(scanned);
+                scannedMethods.Add(scanned);
+                scannedByMethod[method] = scanned;
+                context.CheckCancellation();
             }
+
+            PropagateTrueTypes(scannedMethods, scannedByMethod);
+        }
+
+        static void PropagateTrueTypes(IList<ScannedMethod> scannedMethods, IDictionary<MethodDef, ScannedMethod> scannedByMethod) {
+            var callEdges = new Dictionary<ScannedMethod, List<ScannedMethod>>();
+
+            foreach (var caller in scannedMethods) {
+                var targets = new List<ScannedMethod>();
+                var seen = new HashSet<ScannedMethod>();
+
+                if (caller.TargetMethod.HasBody) {
+                    foreach (var instruction in caller.TargetMethod.Body.Instructions) {
+                        var methodDef = instruction.Operand as MethodDef;
+                        if (methodDef == null)
+                            continue;
+
+                        ScannedMethod callee;
+                        if (!scannedByMethod.TryGetValue(methodDef, out callee))
+                            continue;
+                        if (callee == caller)
+                            continue;
+                        if (!seen.Add(callee))
+                            continue;
+
+                        targets.Add(callee);
+                    }
+                }
+
+                callEdges[caller] = targets;
+            }
+
+            bool changed;
+            do {
+                changed = false;
+                foreach (var caller in scannedMethods) {
+                    if (caller.Generics.Count >= caller.MaxGenericParameters)
+                        continue;
+
+                    foreach (var callee in callEdges[caller]) {
+                        if (caller.PropagateTypesFrom(callee))
+                            changed = true;
+                        if (caller.Generics.Count >= caller.MaxGenericParameters)
+                            break;
+                    }
+                }
+            } while (changed);
         }
 
         static bool CanScrambleMethod(MethodDef method) {
@@ -69,6 +119,8 @@ namespace Confuser.Protections.TypeScramble {
             if (method.Module.EntryPoint == method)
                 return false;
             if (!method.IsManaged)
+                return false;
+            if (!method.HasBody)
                 return false;
             if (method.HasOverrides || method.IsAbstract || method.IsVirtual)
                 return false;

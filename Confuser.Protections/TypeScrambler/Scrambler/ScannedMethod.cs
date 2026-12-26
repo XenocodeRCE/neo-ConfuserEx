@@ -14,17 +14,17 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
 
         ContextAnalyzerFactory analyzers;
 
-        public ScannedMethod(TypeService service, MethodDef target) {
+        public ScannedMethod(TypeService service, MethodDef target, int maxGenericParameters = int.MaxValue) {
 
             TargetMethod = target;
+            MaxGenericParameters = maxGenericParameters;
 
             GenericCount = (ushort)TargetMethod.GenericParameters.Count();
 
             analyzers = new ContextAnalyzerFactory(this) {
                 new MemberRefAnalyzer(),
                 new TypeRefAnalyzer(),
-                new MethodSpecAnalyzer(),
-                new MethodDefAnalyzer(service)
+                new MethodSpecAnalyzer()
             };
 
         }
