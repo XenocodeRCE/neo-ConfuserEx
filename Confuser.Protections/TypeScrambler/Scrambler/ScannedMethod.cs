@@ -59,12 +59,14 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         }
 
         public override void PrepairGenerics() {
+            if (Generics.Count == 0)
+                return;
 
-            foreach (var generic in Generics.Values) {
+            foreach (var generic in Generics.Values.OrderBy(g => g.Number)) {
                 TargetMethod.GenericParameters.Add(generic);
             }
 
-             if (TargetMethod.HasBody)
+            if (TargetMethod.HasBody)
             {
                 foreach (var v in TargetMethod.Body.Variables)
                 {
@@ -84,6 +86,8 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
                 TargetMethod.ReturnType = ConvertToGenericIfAvalible(TargetMethod.ReturnType);
             }
 
+            TargetMethod.MethodSig.GenParamCount = (uint)TargetMethod.GenericParameters.Count;
+            TargetMethod.MethodSig.Generic = true;
         }
 
         public override MDToken GetToken() {

@@ -12,6 +12,9 @@ namespace UnitTest
         {
             Type probe = typeof(ReflectionProbe);
             ctx.Equal("probe.name", "ReflectionProbe", probe.Name);
+            ctx.True("probe.addByName", probe.GetMethod("Add", BindingFlags.Public | BindingFlags.Static) != null);
+            ctx.True("probe.markerByName", probe.GetField("Marker", BindingFlags.Public | BindingFlags.Static) != null);
+            ctx.True("probe.propertyByName", probe.GetProperty("Value", BindingFlags.Public | BindingFlags.Instance) != null);
 
             MethodInfo add = null;
             foreach (MethodInfo method in probe.GetMethods(BindingFlags.Public | BindingFlags.Static))

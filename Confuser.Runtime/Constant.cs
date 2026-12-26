@@ -51,7 +51,13 @@ namespace Confuser.Runtime {
             if (t == Mutation.KeyI0)
             {
                 int l = b[id++] | (b[id++] << 8) | (b[id++] << 16) | (b[id++] << 24);
-                ret = (T)(object)string.Intern(Encoding.UTF8.GetString(b, (int)id, l));
+                int start = (int)id;
+                int key = b[start] | (b[start + 1] << 8) | (b[start + 2] << 16) | (b[start + 3] << 24);
+                int length = l - 4;
+                var data = new byte[length];
+                for (int i = 0; i < length; i++)
+                    data[i] = (byte)(b[start + 4 + i] ^ (byte)(key >> ((i & 3) * 8)));
+                ret = (T)(object)string.Intern(Encoding.UTF8.GetString(data));
             }
             // NOTE: Assume little-endian
             else if (t == Mutation.KeyI1)

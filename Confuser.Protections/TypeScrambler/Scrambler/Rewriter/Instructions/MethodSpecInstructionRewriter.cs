@@ -12,7 +12,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler.Rewriter.Instructions {
 
             ScannedMethod t = service.GetItem(method.MDToken) as ScannedMethod;
 
-            if (t != null) {
+            if (t != null && t.IsScrambled) {
 
                 var generics = operand.GenericInstMethodSig.GenericArguments.Select(x => t.ConvertToGenericIfAvalible(x));
 

@@ -101,27 +101,11 @@ namespace Confuser.Protections.Constants {
 
 			var encryptedBuffer = new byte[compressedBuff.Length * 4];
 			buffIndex = 0;
-			// Conserver une copie de la clé pour la mutation, car 'key' est utilisé par Encrypt
-			// var currentKeyForMutation = (uint[])key.Clone(); // La clé 'key' est mutée directement.
 			while (buffIndex < compressedBuff.Length) {
-				// Préparer le bloc de données à chiffrer
-				uint[] blockToEncrypt = new uint[0x10];
-				Buffer.BlockCopy(compressedBuff, buffIndex * 4, blockToEncrypt, 0, 0x40);
-
-				// Chiffrer le bloc. moduleCtx.ModeHandler.Encrypt chiffre sur place ou retourne un nouveau tableau.
-				// Supposons qu'il retourne un nouveau tableau pour être sûr.
-				uint[] enc = moduleCtx.ModeHandler.Encrypt(blockToEncrypt, 0, key); // Chiffre avec la 'key' actuelle
-
-				// Copier le bloc chiffré dans le buffer de sortie
+				uint[] enc = moduleCtx.ModeHandler.Encrypt(compressedBuff, buffIndex, key);
+				for (int j = 0; j < 0x10; j++)
+					key[j] ^= compressedBuff[buffIndex + j];
 				Buffer.BlockCopy(enc, 0, encryptedBuffer, buffIndex * 4, 0x40);
-
-				// Muter la 'key' pour le *prochain* bloc de manière plus complexe
-				for (int j = 0; j < 0x10; j++) {
-					// Utiliser le chiffré du bloc actuel (enc[j]) pour la mutation
-					uint feedback = enc[j % enc.Length]; 
-					key[j] ^= feedback;
-					key[j] = (key[j] * 0x1B873593) + moduleCtx.Random.NextUInt32(); // Transformation additionnelle
-				}
 				buffIndex += 0x10;
 			}
 			Debug.Assert(buffIndex == compressedBuff.Length);

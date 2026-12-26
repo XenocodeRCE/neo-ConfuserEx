@@ -22,7 +22,6 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
             Service = context.Registry.GetService<TypeService>();
 
             RewriteFactory = new InstructionRewriterFactory() {
-                new MethodSpecInstructionRewriter(),
                 new MethodDefInstructionRewriter(),
                 new MemberRefInstructionRewriter(),
                 new TypeRefInstructionRewriter(),

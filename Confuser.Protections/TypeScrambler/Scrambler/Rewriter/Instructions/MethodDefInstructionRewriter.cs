@@ -14,7 +14,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler.Rewriter.Instructions
             ScannedMethod tMethod = service.GetItem(operand.MDToken) as ScannedMethod;
 			ScannedItem currentMethod = service.GetItem(method.MDToken) as ScannedMethod;
 
-            if (tMethod != null) {
+            if (tMethod != null && tMethod.IsScrambled) {
                 
                 var newspec = new MethodSpecUser(tMethod.TargetMethod, tMethod.CreateGenericMethodSig(currentMethod));
                 

@@ -114,7 +114,7 @@ namespace Confuser.Core {
 
 					if (info.Condition == null && info.Exclude) {
 						if (type == ApplyInfoType.CurrentInfoOnly ||
-							(type == ApplyInfoType.CurrentInfoInherits && info.ApplyToMember)) {
+							((type == ApplyInfoType.CurrentInfoInherits || type == ApplyInfoType.ParentInfo) && info.ApplyToMember)) {
 							settings.Clear();
 						}
 					}

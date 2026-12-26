@@ -9,16 +9,79 @@ using System.Threading.Tasks;
 namespace Confuser.Protections.TypeScramble.Scrambler {
     public abstract class ScannedItem {
 
-        internal Dictionary<uint, GenericParam> Generics = new Dictionary<uint, GenericParam>();
+        internal Dictionary<string, GenericParam> Generics = new Dictionary<string, GenericParam>();
         public List<TypeSig> TrueTypes = new List<TypeSig>();
         public ushort GenericCount  {get;set;}
-        public bool RegisterGeneric(TypeSig t) {
-            if (t == null || t.ScopeType == null || t.IsSZArray) {
-                return false;
-            }
+        public bool IsScrambled { get { return Generics.Count > 0; } }
 
-            if (!Generics.ContainsKey(t.ScopeType.MDToken.Raw)) {
-                Generics.Add(t.ScopeType.MDToken.Raw, new GenericParamUser(GenericCount++, GenericParamAttributes.NoSpecialConstraint, "koi"));
+        static bool IsOpenGeneric(TypeSig t) {
+            var tdr = t as TypeDefOrRefSig;
+            if (tdr == null)
+                return false;
+            var def = tdr.TypeDefOrRef;
+            if (def == null)
+                return false;
+            var td = def as TypeDef;
+            if (td != null)
+                return td.HasGenericParameters;
+            string name = def.FullName;
+            return name != null && name.IndexOf('`') >= 0;
+        }
+
+        static string GetTypeKey(TypeSig t) {
+            if (t == null)
+                return null;
+            string fullName = t.FullName;
+            if (string.IsNullOrEmpty(fullName))
+                return null;
+            var scope = t.ScopeType;
+            string asm = null;
+            if (scope != null && scope.DefinitionAssembly != null)
+                asm = scope.DefinitionAssembly.FullName;
+            return fullName + "|" + (asm ?? string.Empty);
+        }
+
+        static bool IsAccessibleType(TypeSig t) {
+            if (t == null)
+                return true;
+            if (t is GenericInstSig gi) {
+                if (!IsAccessibleType(gi.GenericType))
+                    return false;
+                foreach (var arg in gi.GenericArguments) {
+                    if (!IsAccessibleType(arg))
+                        return false;
+                }
+                return true;
+            }
+            if (t is NonLeafSig nl)
+                return IsAccessibleType(nl.Next);
+            var tdr = t as TypeDefOrRefSig;
+            if (tdr == null)
+                return true;
+            var td = tdr.TypeDefOrRef as TypeDef;
+            if (td != null) {
+                for (var cur = td; cur != null && cur.IsNested; cur = cur.DeclaringType) {
+                    if (cur.IsNestedPrivate || cur.IsNestedFamily || cur.IsNestedFamilyAndAssembly)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        public bool RegisterGeneric(TypeSig t) {
+            if (t == null || t.IsSingleOrMultiDimensionalArray || t.IsByRef || t.IsPointer)
+                return false;
+            if (t.ContainsGenericParameter || IsOpenGeneric(t))
+                return false;
+            if (!IsAccessibleType(t))
+                return false;
+
+            string key = GetTypeKey(t);
+            if (key == null)
+                return false;
+
+            if (!Generics.ContainsKey(key)) {
+                Generics.Add(key, new GenericParamUser(GenericCount++, GenericParamAttributes.NoSpecialConstraint, "koi"));
                 TrueTypes.Add(t);
                 return true;
             } else {
@@ -30,10 +93,22 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         public GenericMVar GetGeneric(TypeSig t) {
             GenericParam gp = null;
 
-            if (t.ContainsGenericParameter) return null;
-            if(t.ScopeType == null) return null;
+            if (t == null || t.ContainsGenericParameter || t.IsByRef || t.IsPointer)
+                return null;
 
-            if (Generics.TryGetValue(t.ScopeType.MDToken.Raw, out gp))
+            if (t.IsSingleOrMultiDimensionalArray) {
+                var sz = t as SZArraySig;
+                if (sz == null)
+                    return null;
+                t = sz.Next;
+                if (t == null || t.ContainsGenericParameter || t.IsByRef || t.IsPointer || IsOpenGeneric(t))
+                    return null;
+            }
+            if (IsOpenGeneric(t))
+                return null;
+
+            string key = GetTypeKey(t);
+            if (key != null && Generics.TryGetValue(key, out gp))
             {
                 return new GenericMVar(gp.Number);
             }
@@ -49,10 +124,10 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
             TypeSig newSig = GetGeneric(t);
             if(newSig != null && t.IsSingleOrMultiDimensionalArray) {
                 var tarr = t as SZArraySig;
-                if(tarr == null || tarr.IsMultiDimensional) {
+                if(tarr == null) {
                     newSig = null;
                 } else {
-                    newSig = new ArraySig(newSig, tarr.Rank);
+                    newSig = new SZArraySig(newSig);
                 }
             }
             return newSig ?? t;
@@ -69,7 +144,6 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
         }
 
         public GenericInstSig CreateGenericTypeSig(ScannedItem from) {
-            return new GenericInstSig(GetTarget(), TrueTypes.Count);
             if (from == null) {
                 return new GenericInstSig(GetTarget(), TrueTypes.ToArray());
             } else {

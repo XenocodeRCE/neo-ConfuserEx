@@ -32,7 +32,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler.Rewriter.Instructions {
             if (operand.MethodSig == null)
                 return;
             
-            if (operand.MethodSig.Params.Count > 0 || current == null || body[index].OpCode != OpCodes.Newobj) {
+            if (operand.MethodSig.Params.Count > 0 || current == null || !current.IsScrambled || body[index].OpCode != OpCodes.Newobj) {
                 return;
             }
 
