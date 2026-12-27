@@ -26,6 +26,10 @@ Obfuscation Features
 * **Constant/resources** encryption
 * **Reference hiding** proxies
 * **Type scrambler** obfuscation
+* **MethodImpl** interface dispatch weaving
+* **Return-type overload** and member-kind **collision** metadata
+* **FieldRVA alias** ExplicitLayout capsules
+* **Generic phantom** constrained proxies
 * Disable **decompilers**
 * **Embedding dependency**
 * **Compressing output**

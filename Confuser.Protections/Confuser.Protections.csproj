@@ -119,6 +119,12 @@
     <Compile Include="Resources\NormalMode.cs" />
     <Compile Include="Resources\REContext.cs" />
     <Compile Include="Resources\ResourceProtection.cs" />
+    <Compile Include="FieldRvaAliasProtection.cs" />
+    <Compile Include="GenericPhantomProtection.cs" />
+    <Compile Include="MemberCollisionProtection.cs" />
+    <Compile Include="MetadataProtectionUtils.cs" />
+    <Compile Include="MethodImplProtection.cs" />
+    <Compile Include="ReturnTypeOverloadProtection.cs" />
     <Compile Include="TypeScrambler\AnalyzePhase.cs" />
     <Compile Include="TypeScrambler\ScramblePhase.cs" />
     <Compile Include="TypeScrambler\Scrambler\Analyzers\ContextAnalyzer.cs" />
