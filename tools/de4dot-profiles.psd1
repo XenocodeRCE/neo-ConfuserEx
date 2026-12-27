@@ -1,0 +1,130 @@
+@{
+    baseline = @{
+        Description = 'Unobfuscated control'
+        Protections = @()
+    }
+    rename = @{
+        Description = 'Rename only'
+        Protections = @(@{ id = 'rename' })
+    }
+    ctrl_flow = @{
+        Description = 'Control flow only'
+        Protections = @(@{ id = 'ctrl flow' })
+    }
+    ref_proxy = @{
+        Description = 'Reference proxy only'
+        Protections = @(@{ id = 'ref proxy' })
+    }
+    constants = @{
+        Description = 'Constants encryption only'
+        Protections = @(@{ id = 'constants' })
+    }
+    resources = @{
+        Description = 'Resources only'
+        Protections = @(@{ id = 'resources' })
+    }
+    anti_debug = @{
+        Description = 'Anti-debug only'
+        Protections = @(@{ id = 'anti debug' })
+    }
+    anti_dump = @{
+        Description = 'Anti-dump only'
+        Protections = @(@{ id = 'anti dump' })
+    }
+    anti_ildasm = @{
+        Description = 'Anti-ILDasm only'
+        Protections = @(@{ id = 'anti ildasm' })
+    }
+    anti_tamper = @{
+        Description = 'Anti-tamper only'
+        Protections = @(@{ id = 'anti tamper' })
+    }
+    invalid_metadata = @{
+        Description = 'Invalid metadata only'
+        Protections = @(@{ id = 'invalid metadata' })
+    }
+    typescramble = @{
+        Description = 'Type scrambler only'
+        Protections = @(@{ id = 'typescramble' })
+    }
+    methodimpl = @{
+        Description = 'MethodImpl dispatch only'
+        Protections = @(@{ id = 'methodimpl' })
+    }
+    returntype = @{
+        Description = 'Return type overloads only'
+        Protections = @(@{ id = 'returntype overload' })
+    }
+    member_collision = @{
+        Description = 'Member collision only'
+        Protections = @(@{ id = 'member collision' })
+    }
+    rva_alias = @{
+        Description = 'FieldRVA aliases only'
+        Protections = @(@{ id = 'rva alias' })
+    }
+    generic_phantom = @{
+        Description = 'Generic phantom proxies only'
+        Protections = @(@{ id = 'generic phantom' })
+    }
+    calli_proxy = @{
+        Description = 'Calli indirect proxies only'
+        Protections = @(@{ id = 'calli proxy' })
+    }
+    typedref = @{
+        Description = 'TypedRef constant transport only'
+        Protections = @(@{ id = 'typedref' })
+    }
+    ideas = @{
+        Description = 'Five ideas protections'
+        Protections = @(
+            @{ id = 'methodimpl' },
+            @{ id = 'returntype overload' },
+            @{ id = 'member collision' },
+            @{ id = 'rva alias' },
+            @{ id = 'generic phantom' }
+        )
+    }
+    ideas_plus = @{
+        Description = 'Seven metadata/generic/calli protections'
+        Protections = @(
+            @{ id = 'methodimpl' },
+            @{ id = 'returntype overload' },
+            @{ id = 'member collision' },
+            @{ id = 'rva alias' },
+            @{ id = 'generic phantom' },
+            @{ id = 'calli proxy' },
+            @{ id = 'typedref' }
+        )
+    }
+    rename_ts = @{
+        Description = 'Rename + TypeScrambler'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'typescramble' }
+        )
+    }
+    full = @{
+        Description = 'Full protection stack'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'ctrl flow' },
+            @{ id = 'ref proxy' },
+            @{ id = 'resources' },
+            @{ id = 'constants' },
+            @{ id = 'anti tamper' },
+            @{ id = 'anti debug' },
+            @{ id = 'anti dump' },
+            @{ id = 'anti ildasm' },
+            @{ id = 'invalid metadata' },
+            @{ id = 'typescramble' },
+            @{ id = 'methodimpl' },
+            @{ id = 'returntype overload' },
+            @{ id = 'member collision' },
+            @{ id = 'rva alias' },
+            @{ id = 'generic phantom' },
+            @{ id = 'calli proxy' },
+            @{ id = 'typedref' }
+        )
+    }
+}

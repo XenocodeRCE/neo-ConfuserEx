@@ -47,6 +47,29 @@ The format of project file can be found in docs\ProjectFormat.md
 
 You can also run the GUI application, `ConfuserEx.exe`
 
+de4dot Benchmark Pipeline
+-----
+`tools/de4dot-pipeline.ps1` runs the UnitTest stress harness against a matrix of protection profiles and systematically measures de4dot resistance.
+
+```powershell
+# Full run (all profiles, 2 sequential de4dot passes + dnSpy Program decompilation)
+pwsh -NoProfile -File tools/de4dot-pipeline.ps1
+
+# Targeted profiles
+pwsh -NoProfile -File tools/de4dot-pipeline.ps1 -Profiles rename,typescramble,full -Passes 2
+
+# Rebuild the locally forked de4dot submodule before running
+pwsh -NoProfile -File tools/de4dot-pipeline.ps1 -BuildDe4dot
+```
+
+The pipeline:
+* Builds `Confuser.CLI` and the forked `de4dot` submodule when needed.
+* Generates one `.crproj` per profile in `tools/de4dot-profiles.psd1`.
+* Runs the obfuscator, verifies UnitTest behavior/checksum, then runs de4dot detection and sequential `de4dot -f <input> -o <output>` passes.
+* Executes every de4dot output to detect corrupted assemblies.
+* Collects dnlib IL metrics and decompiles the `Program` type through `dnSpy.Console.dll`.
+* Writes per-profile logs/results and aggregate `summary.json` / `summary.csv` under `UnitTest/bin/Release/de4dot-bench/`.
+
 Bug Report
 ----------
 See the [Issues Report](https://github.com/XenocodeRCE/neo-ConfuserEx/issues) section of this repository.
