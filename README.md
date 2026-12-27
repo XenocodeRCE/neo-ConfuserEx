@@ -77,7 +77,8 @@ The pipeline:
 * Generates one `.crproj` per profile in `tools/de4dot-profiles.psd1`.
 * Runs the obfuscator, verifies UnitTest behavior/checksum, then runs de4dot detection and sequential `de4dot -f <input> -o <output>` passes.
 * Executes every de4dot output to detect corrupted assemblies.
-* Collects dnlib IL metrics and decompiles the `Program` type through `dnSpy.Console.dll`.
+* Collects dnlib IL metrics, runtime overhead and decompiles the `Program` type through `dnSpy.Console.dll`.
+* Reuses an obfuscation cache across de4dot strategies (`-ObfuscationCacheDir`, automatic in the matrix wrapper).
 * Writes per-profile logs/results and aggregate `summary.json` / `summary.csv` under `UnitTest/bin/Release/de4dot-bench/`.
 
 Bug Report

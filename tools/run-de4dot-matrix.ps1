@@ -8,6 +8,7 @@ param(
     [int]$ProcessTimeoutSec = 180,
     [int]$ThrottleLimit = 1,
     [string]$OutDir = '',
+    [string]$ObfuscationCacheDir = '',
     [string]$DnSpyConsoleDll = '',
     [string]$DotNet = 'dotnet',
     [switch]$BuildConfuser,
@@ -20,6 +21,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $releaseDir = Join-Path $repo 'UnitTest\bin\Release'
 $pipeline = Join-Path $PSScriptRoot 'de4dot-pipeline.ps1'
 if ([string]::IsNullOrWhiteSpace($OutDir)) { $OutDir = Join-Path $releaseDir 'de4dot-matrix' }
+if ([string]::IsNullOrWhiteSpace($ObfuscationCacheDir)) { $ObfuscationCacheDir = Join-Path $OutDir '_obf-cache' }
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
 $strategyArgs = [ordered]@{
@@ -52,6 +54,7 @@ foreach ($strategy in $requestedStrategies) {
         StrategyName = $strategy
         De4dotArgs = $strategyArgs[$strategy]
         ThrottleLimit = $ThrottleLimit
+        ObfuscationCacheDir = $ObfuscationCacheDir
     }
     if ($requestedProfiles.Count -gt 0) { $pipelineParams.Profiles = $requestedProfiles }
     if (-not [string]::IsNullOrWhiteSpace($DnSpyConsoleDll)) { $pipelineParams.DnSpyConsoleDll = $DnSpyConsoleDll }

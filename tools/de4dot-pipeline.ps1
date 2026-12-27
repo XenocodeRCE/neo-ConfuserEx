@@ -11,6 +11,7 @@ param(
     [string[]]$De4dotArgs = @(),
     [string]$StrategyName = 'default',
     [int]$ThrottleLimit = 1,
+    [string]$ObfuscationCacheDir = '',
     [string]$BaselineChecksum = '',
     [switch]$WorkerMode,
     [switch]$BuildConfuser,
@@ -455,6 +456,10 @@ function Get-FlattenedSummaryRow {
         ObfChecksum = $obf.Runtime.Checksum
         ObfRunOk = $obf.Runtime.Ok
         ObfOutcome = Get-VariantOutcome -Exists $obf.Exists -Runtime $obf.Runtime -RunOk $obf.Runtime.Ok
+        ObfRuntimeMs = if ($obf.Runtime) { $obf.Runtime.ElapsedMs } else { $null }
+        ObfCliMs = $obf.ElapsedMs
+        ObfCached = $obf.Cached
+        RuntimeOverheadPct = if ($obf.Runtime -and $script:BaselineRuntimeMs -gt 0) { [math]::Round(($obf.Runtime.ElapsedMs - $script:BaselineRuntimeMs) / $script:BaselineRuntimeMs * 100, 2) } else { $null }
         ObfProgramLines = $obf.Decompile.Lines
         ObfProgramBytes = $obf.Decompile.Bytes
         ObfDecompileErrors = $obf.Decompile.DecompileErrors
@@ -515,6 +520,7 @@ else {
         throw "UnitTest baseline échoué (exit=$($baselineRun.ExitCode), testsFailed=$($baselineRun.TestsFailed))"
     }
     $baselineChecksum = $baselineRun.Checksum
+    $script:BaselineRuntimeMs = $baselineRun.ElapsedMs
     Write-Host ("[baseline] checksum={0} tests={1} checks={2}" -f $baselineChecksum, $baselineRun.TestsRun, $baselineRun.ChecksRun) -ForegroundColor Green
 }
 
@@ -535,6 +541,7 @@ if ($ThrottleLimit -gt 1 -and $profileNames.Count -gt 1 -and -not $WorkerMode) {
             DotNet = $using:DotNet
             StrategyName = $using:StrategyName
             De4dotArgs = $using:De4dotArgs
+            ObfuscationCacheDir = $using:ObfuscationCacheDir
             BaselineChecksum = $using:baselineChecksum
             WorkerMode = $true
         }
@@ -587,6 +594,7 @@ foreach ($profileName in $profileNames) {
 
     try {
         # Obfuscation
+        $obfCached = $false
         if (@($profile.Protections).Count -eq 0) {
             New-Item -ItemType Directory -Path $obfDir -Force | Out-Null
             $obfExe = Join-Path $obfDir 'UnitTest.exe'
@@ -600,12 +608,33 @@ foreach ($profileName in $profileNames) {
             $crproj = Join-Path $profileDir 'profile.crproj'
             Write-Crproj -Path $crproj -Protections $profile.Protections
             New-Item -ItemType Directory -Path $obfDir -Force | Out-Null
-            $obfRun = Invoke-ProcessCapture -FilePath $confuserCli -ArgumentList @('-n', '-o', $obfDir, 'UnitTest.exe', $crproj) -WorkingDirectory $releaseDir -TimeoutSec $ProcessTimeoutSec
-            Write-LogFile -Path (Join-Path $profileDir 'obfuscate.log') -StdOut $obfRun.StdOut -StdErr $obfRun.StdErr
-            $obfCliExit = $obfRun.ExitCode
-            $obfElapsedMs = $obfRun.ElapsedMs
             $obfExe = Join-Path $obfDir 'UnitTest.exe'
-            if ($obfRun.TimedOut) { throw "Confuser.CLI timeout sur $profileName" }
+            $cacheExe = $null
+            if (-not [string]::IsNullOrWhiteSpace($ObfuscationCacheDir)) {
+                $crHash = (Get-FileHash -Path $crproj -Algorithm SHA256).Hash
+                $srcHash = (Get-FileHash -Path $unitTestExe -Algorithm SHA256).Hash
+                $cacheProfileDir = Join-Path $ObfuscationCacheDir $profileName
+                $cacheExe = Join-Path $cacheProfileDir ($crHash + '_' + $srcHash + '.exe')
+            }
+            if ($null -ne $cacheExe -and (Test-Path $cacheExe)) {
+                Copy-Item $cacheExe $obfExe -Force
+                $obfCliExit = 0
+                $obfElapsedMs = 0
+                $obfCached = $true
+                Set-Content -Path (Join-Path $profileDir 'obfuscate.log') -Value ("cache hit: " + $cacheExe) -Encoding UTF8
+            }
+            else {
+                $obfRun = Invoke-ProcessCapture -FilePath $confuserCli -ArgumentList @('-n', '-o', $obfDir, 'UnitTest.exe', $crproj) -WorkingDirectory $releaseDir -TimeoutSec $ProcessTimeoutSec
+                Write-LogFile -Path (Join-Path $profileDir 'obfuscate.log') -StdOut $obfRun.StdOut -StdErr $obfRun.StdErr
+                $obfCliExit = $obfRun.ExitCode
+                $obfElapsedMs = $obfRun.ElapsedMs
+                if ($obfRun.TimedOut) { throw "Confuser.CLI timeout sur $profileName" }
+                if ($null -ne $cacheExe -and $obfCliExit -eq 0 -and (Test-Path $obfExe)) {
+                    $cacheParent = Split-Path -Parent $cacheExe
+                    if (-not (Test-Path $cacheParent)) { New-Item -ItemType Directory -Path $cacheParent -Force | Out-Null }
+                    Copy-Item $obfExe $cacheExe -Force
+                }
+            }
         }
 
         $obfRuntime = $null
@@ -620,6 +649,7 @@ foreach ($profileName in $profileNames) {
         $profileResult.Obfuscation = [pscustomobject]@{
             CliExitCode = $obfCliExit
             ElapsedMs = $obfElapsedMs
+            Cached = $obfCached
             Exists = (Test-Path $obfExe)
             Size = if (Test-Path $obfExe) { (Get-Item $obfExe).Length } else { 0 }
             Runtime = $obfRuntime
@@ -729,6 +759,7 @@ $summaryObject = [pscustomobject]@{
     BaselineChecksum = $baselineChecksum
     BaselineTestsRun = $baselineRun.TestsRun
     BaselineChecksRun = $baselineRun.ChecksRun
+    BaselineRuntimeMs = $baselineRun.ElapsedMs
     Passes = $Passes
     Profiles = $results.ToArray()
 }

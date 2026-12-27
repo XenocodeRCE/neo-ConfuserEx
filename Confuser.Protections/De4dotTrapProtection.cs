@@ -43,11 +43,17 @@ namespace Confuser.Protections {
                 int maxMethods = MetadataProtectionUtils.GetIntParameter(context, parameters, "maxMethods", 16);
                 if (maxMethods <= 0)
                     return;
-                if (!parameters.Targets.OfType<MethodDef>().Any())
-                    return;
 
                 ModuleDef module = context.CurrentModule;
                 if (module == null)
+                    return;
+
+                var targets = parameters.Targets.OfType<MethodDef>()
+                    .Where(CanInject)
+                    .OrderBy(m => m.MDToken.Raw)
+                    .Take(maxMethods)
+                    .ToList();
+                if (targets.Count == 0)
                     return;
 
                 var corLib = module.CorLibTypes;
@@ -117,7 +123,12 @@ namespace Confuser.Protections {
                 impl.Methods.Add(implMethod);
                 marker.Mark(implMethod, Parent);
 
-                var ifaceMethodRef = new MemberRefUser(
+                var validIfaceMethodRef = new MemberRefUser(
+                    module,
+                    ifaceMethod.Name,
+                    ifaceMethod.MethodSig,
+                    ifaceSpecType);
+                var badIfaceMethodRef = new MemberRefUser(
                     module,
                     ifaceMethod.Name,
                     MethodSig.CreateInstance(corLib.Void, corLib.Object),
@@ -131,11 +142,44 @@ namespace Confuser.Protections {
                 var invokerBody = new CilBody();
                 invokerBody.Instructions.Add(Instruction.Create(OpCodes.Newobj, implCtor));
                 invokerBody.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
-                invokerBody.Instructions.Add(Instruction.Create(OpCodes.Callvirt, ifaceMethodRef));
+                invokerBody.Instructions.Add(Instruction.Create(OpCodes.Callvirt, validIfaceMethodRef));
                 invokerBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
                 invoker.Body = invokerBody;
                 impl.Methods.Add(invoker);
                 marker.Mark(invoker, Parent);
+
+                var badInvoker = new MethodDefUser(
+                    MetadataProtectionUtils.RandomName(random),
+                    MethodSig.CreateStatic(corLib.Void),
+                    MethodImplAttributes.IL | MethodImplAttributes.Managed,
+                    MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig);
+                var badInvokerBody = new CilBody();
+                badInvokerBody.Instructions.Add(Instruction.Create(OpCodes.Newobj, implCtor));
+                badInvokerBody.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+                badInvokerBody.Instructions.Add(Instruction.Create(OpCodes.Callvirt, badIfaceMethodRef));
+                badInvokerBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                badInvoker.Body = badInvokerBody;
+                impl.Methods.Add(badInvoker);
+                marker.Mark(badInvoker, Parent);
+
+                foreach (var target in targets)
+                    target.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, invoker));
+            }
+
+            static bool CanInject(MethodDef method) {
+                if (method == null || method.Module == null || method.DeclaringType == null)
+                    return false;
+                if (!method.HasBody || method.Body == null || method.Body.Instructions.Count == 0)
+                    return false;
+                if (!method.IsManaged || method.IsPinvokeImpl || method.IsAbstract)
+                    return false;
+                if (method.IsConstructor || method.IsSpecialName)
+                    return false;
+                if (method.DeclaringType.IsGlobalModuleType)
+                    return false;
+                if (method.Module.EntryPoint == method)
+                    return false;
+                return true;
             }
 
             static string UnicodeName(RandomGenerator random) {
