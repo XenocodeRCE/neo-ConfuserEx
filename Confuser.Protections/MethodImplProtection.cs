@@ -79,7 +79,8 @@ namespace Confuser.Protections {
                     return false;
 
                 var type = method.DeclaringType;
-                if (type.IsNested || type.IsInterface || type.IsDelegate || type.IsEnum || type.IsValueType)
+                if (type.IsNested || type.IsInterface || type.IsDelegate || type.IsEnum || type.IsValueType ||
+                    type.IsGlobalModuleType)
                     return false;
                 if (MetadataProtectionUtils.IsVisibleOutsideAssembly(type))
                     return false;

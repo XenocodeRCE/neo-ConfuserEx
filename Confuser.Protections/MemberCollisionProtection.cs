@@ -60,7 +60,7 @@ namespace Confuser.Protections {
             }
 
             static bool CanProcessType(TypeDef type) {
-                if (type == null || type.Module == null || type.DeclaringType != null)
+                if (type == null || type.Module == null || type.DeclaringType != null || type.IsGlobalModuleType)
                     return false;
                 if (type.IsInterface || type.IsEnum || type.IsDelegate)
                     return false;

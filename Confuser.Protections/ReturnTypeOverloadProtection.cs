@@ -91,7 +91,8 @@ namespace Confuser.Protections {
                     return false;
                 if (method.MethodSig == null || method.MethodSig.GenParamCount != 0)
                     return false;
-                if (method.DeclaringType.HasGenericParameters || method.DeclaringType.IsNested)
+                if (method.DeclaringType.HasGenericParameters || method.DeclaringType.IsNested ||
+                    method.DeclaringType.IsGlobalModuleType)
                     return false;
                 if (method.DeclaringType.IsInterface || method.DeclaringType.IsEnum ||
                     method.DeclaringType.IsDelegate || method.DeclaringType.IsValueType)

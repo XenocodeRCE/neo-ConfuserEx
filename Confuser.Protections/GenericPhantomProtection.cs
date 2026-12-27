@@ -111,7 +111,8 @@ namespace Confuser.Protections {
                     return false;
 
                 var type = target.DeclaringType;
-                if (type.IsInterface || type.IsEnum || type.IsDelegate || type.IsValueType)
+                if (type.IsInterface || type.IsEnum || type.IsDelegate || type.IsValueType ||
+                    type.IsGlobalModuleType)
                     return false;
                 if (MetadataProtectionUtils.IsCompilerGenerated(type))
                     return false;
