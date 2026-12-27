@@ -87,6 +87,17 @@
         Description = 'State capsule transport only'
         Protections = @(@{ id = 'state capsule' })
     }
+    de4dot_trap = @{
+        Description = 'de4dot Unicode generic-interface trap only'
+        Protections = @(@{ id = 'de4dot trap' })
+    }
+    rename_de4dot_trap = @{
+        Description = 'Rename + de4dot Unicode generic-interface trap'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'de4dot trap' }
+        )
+    }
     ideas = @{
         Description = 'Five ideas protections'
         Protections = @(
@@ -131,6 +142,71 @@
             @{ id = 'state capsule' }
         )
     }
+    rename_eh_stitch = @{
+        Description = 'Rename + EH stitching'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'eh stitch' }
+        )
+    }
+    rename_array_tables = @{
+        Description = 'Rename + multi-dimensional tables'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'array tables' }
+        )
+    }
+    rename_state_capsule = @{
+        Description = 'Rename + state capsules'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'state capsule' }
+        )
+    }
+    rename_calli = @{
+        Description = 'Rename + calli proxy'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'calli proxy' }
+        )
+    }
+    rename_typedref = @{
+        Description = 'Rename + typedref transport'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'typedref' }
+        )
+    }
+    rename_methodimpl = @{
+        Description = 'Rename + MethodImpl proxies'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'methodimpl' }
+        )
+    }
+    rename_generic_phantom = @{
+        Description = 'Rename + generic phantom proxies'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'generic phantom' }
+        )
+    }
+    rename_new_stack = @{
+        Description = 'Rename + all new stack protections'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'methodimpl' },
+            @{ id = 'returntype overload' },
+            @{ id = 'member collision' },
+            @{ id = 'rva alias' },
+            @{ id = 'generic phantom' },
+            @{ id = 'calli proxy' },
+            @{ id = 'typedref' },
+            @{ id = 'eh stitch' },
+            @{ id = 'array tables' },
+            @{ id = 'state capsule' }
+        )
+    }
     full = @{
         Description = 'Full protection stack'
         Protections = @(
@@ -154,7 +230,8 @@
             @{ id = 'typedref' },
             @{ id = 'eh stitch' },
             @{ id = 'array tables' },
-            @{ id = 'state capsule' }
+            @{ id = 'state capsule' },
+            @{ id = 'de4dot trap' }
         )
     }
 }

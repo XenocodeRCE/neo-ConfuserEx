@@ -8,6 +8,11 @@ param(
     [string]$OutDir = '',
     [string]$DnSpyConsoleDll = '',
     [string]$DotNet = 'dotnet',
+    [string[]]$De4dotArgs = @(),
+    [string]$StrategyName = 'default',
+    [int]$ThrottleLimit = 1,
+    [string]$BaselineChecksum = '',
+    [switch]$WorkerMode,
     [switch]$BuildConfuser,
     [switch]$BuildDe4dot,
     [switch]$SkipDecompile,
@@ -438,10 +443,12 @@ function Get-VariantOutcome {
 function Get-FlattenedSummaryRow {
     param($ProfileName, $Result)
     $obf = $Result.Obfuscation
-    $p1 = if ($Result.De4dotPasses.Count -ge 1) { $Result.De4dotPasses[0] } else { $null }
-    $p2 = if ($Result.De4dotPasses.Count -ge 2) { $Result.De4dotPasses[1] } else { $null }
+    $passes = @($Result.De4dotPasses)
+    $p1 = if ($passes.Count -ge 1) { $passes[0] } else { $null }
+    $p2 = if ($passes.Count -ge 2) { $passes[1] } else { $null }
     return [pscustomobject]@{
         Profile = $ProfileName
+        Strategy = $Result.Strategy
         ObfExit = $obf.CliExitCode
         ObfSize = $obf.Size
         ObfRunExit = $obf.Runtime.ExitCode
@@ -497,18 +504,59 @@ if ($profileNames -contains 'baseline') {
 }
 
 # Baseline control
-$baselineDir = Join-Path $OutDir '_baseline'
-New-Item -ItemType Directory -Path $baselineDir -Force | Out-Null
-$baselineRun = Invoke-UnitTest -ExePath $unitTestExe -WorkingDirectory $releaseDir -TimeoutSec $ProcessTimeoutSec -LogPath (Join-Path $baselineDir 'runtime.log')
-if ($null -eq $baselineRun -or $baselineRun.TestsFailed -ne 0 -or $baselineRun.ExitCode -ne 0) {
-    throw "UnitTest baseline échoué (exit=$($baselineRun.ExitCode), testsFailed=$($baselineRun.TestsFailed))"
+if ($WorkerMode -and -not [string]::IsNullOrWhiteSpace($BaselineChecksum)) {
+    $baselineChecksum = $BaselineChecksum
 }
-$baselineChecksum = $baselineRun.Checksum
-Write-Host ("[baseline] checksum={0} tests={1} checks={2}" -f $baselineChecksum, $baselineRun.TestsRun, $baselineRun.ChecksRun) -ForegroundColor Green
+else {
+    $baselineDir = Join-Path $OutDir '_baseline'
+    New-Item -ItemType Directory -Path $baselineDir -Force | Out-Null
+    $baselineRun = Invoke-UnitTest -ExePath $unitTestExe -WorkingDirectory $releaseDir -TimeoutSec $ProcessTimeoutSec -LogPath (Join-Path $baselineDir 'runtime.log')
+    if ($null -eq $baselineRun -or $baselineRun.TestsFailed -ne 0 -or $baselineRun.ExitCode -ne 0) {
+        throw "UnitTest baseline échoué (exit=$($baselineRun.ExitCode), testsFailed=$($baselineRun.TestsFailed))"
+    }
+    $baselineChecksum = $baselineRun.Checksum
+    Write-Host ("[baseline] checksum={0} tests={1} checks={2}" -f $baselineChecksum, $baselineRun.TestsRun, $baselineRun.ChecksRun) -ForegroundColor Green
+}
 
 $results = [System.Collections.Generic.List[object]]::new()
 $summaryRows = [System.Collections.Generic.List[object]]::new()
 
+if ($ThrottleLimit -gt 1 -and $profileNames.Count -gt 1 -and -not $WorkerMode) {
+    Write-Host ("`n[parallel] {0} profils avec ThrottleLimit={1}" -f $profileNames.Count, $ThrottleLimit) -ForegroundColor Cyan
+    $pipelinePath = $PSCommandPath
+    $profileNames | ForEach-Object -ThrottleLimit $ThrottleLimit -Parallel {
+        $profileName = $_
+        $childParams = @{
+            Profiles = @($profileName)
+            OutDir = $using:OutDir
+            Passes = $using:Passes
+            TestIterations = $using:TestIterations
+            ProcessTimeoutSec = $using:ProcessTimeoutSec
+            DotNet = $using:DotNet
+            StrategyName = $using:StrategyName
+            De4dotArgs = $using:De4dotArgs
+            BaselineChecksum = $using:baselineChecksum
+            WorkerMode = $true
+        }
+        if ($using:SkipDecompile) { $childParams.SkipDecompile = $true }
+        if ($using:SkipObfuscationRun) { $childParams.SkipObfuscationRun = $true }
+        if ($using:NoClean) { $childParams.NoClean = $true }
+        $scriptPath = $using:pipelinePath
+        & $scriptPath @childParams | Out-Null
+    }
+    foreach ($profileName in $profileNames) {
+        $resultPath = Join-Path $OutDir $profileName 'result.json'
+        if (Test-Path $resultPath) {
+            $resultObj = Get-Content $resultPath -Raw | ConvertFrom-Json
+            $results.Add($resultObj)
+            $summaryRows.Add((Get-FlattenedSummaryRow -ProfileName $profileName -Result $resultObj))
+        }
+        else {
+            Write-Warning "[$profileName] result.json introuvable après exécution parallèle"
+        }
+    }
+}
+else {
 foreach ($profileName in $profileNames) {
     $started = Get-Date
     Write-Host ("`n=== [{0}] {1} ===" -f $profileName, ($allProfiles[$profileName].Description)) -ForegroundColor Yellow
@@ -527,6 +575,7 @@ foreach ($profileName in $profileNames) {
 
     $profileResult = [ordered]@{
         Profile = $profileName
+        Strategy = $StrategyName
         Description = $profile.Description
         StartedAt = $started.ToString('o')
         DurationMs = $null
@@ -607,7 +656,8 @@ foreach ($profileName in $profileNames) {
             $passDir = Join-Path $deobfDir ("pass$pass")
             New-Item -ItemType Directory -Path $passDir -Force | Out-Null
             $passExe = Join-Path $passDir 'UnitTest.exe'
-            $passRun = Invoke-ProcessCapture -FilePath $de4dotExe -ArgumentList @('-f', $currentExe, '-o', $passExe) -WorkingDirectory $passDir -TimeoutSec $ProcessTimeoutSec
+            $passArgList = @('-f', $currentExe, '-o', $passExe) + $De4dotArgs
+            $passRun = Invoke-ProcessCapture -FilePath $de4dotExe -ArgumentList $passArgList -WorkingDirectory $passDir -TimeoutSec $ProcessTimeoutSec
             Write-LogFile -Path (Join-Path $passDir 'de4dot.log') -StdOut $passRun.StdOut -StdErr $passRun.StdErr
             $logText = $passRun.StdOut + "`r`n" + $passRun.StdErr
             $logSummary = Get-De4dotLogSummary -Text $logText
@@ -668,9 +718,14 @@ foreach ($profileName in $profileNames) {
     Set-Content -Path (Join-Path $profileDir 'result.json') -Value ($resultObj | ConvertTo-Json -Depth 12) -Encoding UTF8
     $summaryRows.Add((Get-FlattenedSummaryRow -ProfileName $profileName -Result $resultObj))
 }
+}
+
+if ($WorkerMode) { return }
 
 $summaryObject = [pscustomobject]@{
     GeneratedAt = (Get-Date).ToString('o')
+    Strategy = $StrategyName
+    De4dotArgs = $De4dotArgs
     BaselineChecksum = $baselineChecksum
     BaselineTestsRun = $baselineRun.TestsRun
     BaselineChecksRun = $baselineRun.ChecksRun

@@ -53,6 +53,13 @@ namespace Confuser.Protections {
                 var protectedInstructions = CollectProtectedInstructions(body);
                 var local = new Local(module.CorLibTypes.Int32);
                 var typeRef = module.CorLibTypes.GetTypeRef("System", "Int32");
+                var runtimeTypeHandleRef = module.CorLibTypes.GetTypeRef("System", "RuntimeTypeHandle");
+                var handleLocal = new Local(new ValueTypeSig(runtimeTypeHandleRef));
+                var hashMethod = new MemberRefUser(
+                    module,
+                    "GetHashCode",
+                    MethodSig.CreateInstance(module.CorLibTypes.Int32),
+                    runtimeTypeHandleRef);
                 bool addedLocal = false;
 
                 for (int i = 0; i < body.Instructions.Count && rewritten < maxConstants; i++) {
@@ -66,6 +73,8 @@ namespace Confuser.Protections {
 
                     if (!addedLocal) {
                         body.Variables.Add(local);
+                        if (useRefanyType)
+                            body.Variables.Add(handleLocal);
                         body.InitLocals = true;
                         addedLocal = true;
                     }
@@ -80,12 +89,20 @@ namespace Confuser.Protections {
                         replacement.Add(Instruction.Create(OpCodes.Ldloca, local));
                         replacement.Add(Instruction.Create(OpCodes.Mkrefany, typeRef));
                         replacement.Add(Instruction.Create(OpCodes.Refanytype));
-                        replacement.Add(Instruction.Create(OpCodes.Pop));
+                        replacement.Add(Instruction.Create(OpCodes.Stloc, handleLocal));
                     }
                     replacement.Add(Instruction.Create(OpCodes.Ldloca, local));
                     replacement.Add(Instruction.Create(OpCodes.Mkrefany, typeRef));
                     replacement.Add(Instruction.Create(OpCodes.Refanyval, typeRef));
                     replacement.Add(Instruction.Create(OpCodes.Ldind_I4));
+                    if (useRefanyType) {
+                        replacement.Add(Instruction.Create(OpCodes.Ldloca, handleLocal));
+                        replacement.Add(Instruction.Create(OpCodes.Call, hashMethod));
+                        replacement.Add(Instruction.Create(OpCodes.Xor));
+                        replacement.Add(Instruction.Create(OpCodes.Ldloca, handleLocal));
+                        replacement.Add(Instruction.Create(OpCodes.Call, hashMethod));
+                        replacement.Add(Instruction.Create(OpCodes.Xor));
+                    }
 
                     body.Instructions[i] = replacement[0];
                     for (int j = 1; j < replacement.Count; j++)

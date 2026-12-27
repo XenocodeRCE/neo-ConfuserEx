@@ -120,6 +120,7 @@
     <Compile Include="Resources\REContext.cs" />
     <Compile Include="Resources\ResourceProtection.cs" />
     <Compile Include="CalliProxyProtection.cs" />
+    <Compile Include="De4dotTrapProtection.cs" />
     <Compile Include="EHRegionStitchingProtection.cs" />
     <Compile Include="FieldRvaAliasProtection.cs" />
     <Compile Include="MultiDimTableProtection.cs" />

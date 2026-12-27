@@ -143,12 +143,15 @@ namespace Confuser.Protections {
                     exitRet = Instruction.Create(OpCodes.Ret);
                 }
 
-                var filterStart = Instruction.Create(OpCodes.Pop);
-                var filterFalse = Instruction.Create(OpCodes.Ldc_I4_0);
+                var exceptionTypeRef = module.CorLibTypes.GetTypeRef("System", "Exception");
+                var filterStart = Instruction.Create(OpCodes.Isinst, exceptionTypeRef);
+                var filterNull = Instruction.Create(OpCodes.Ldnull);
+                var filterCgt = Instruction.Create(OpCodes.Cgt_Un);
+                var filterZero = Instruction.Create(OpCodes.Ldc_I4_0);
+                var filterCeq = Instruction.Create(OpCodes.Ceq);
                 var filterEnd = Instruction.Create(OpCodes.Endfilter);
-                var innerHandlerStart = Instruction.Create(OpCodes.Pop);
+                var innerHandlerStart = Instruction.Create(OpCodes.Throw);
                 var innerDone = Instruction.Create(OpCodes.Leave, exitLabel);
-                var innerHandlerLeave = Instruction.Create(OpCodes.Leave, innerDone);
 
                 var outerHandlerStart = Instruction.Create(OpCodes.Ldloc, opaqueLocal);
                 var outerHandlerXor = Instruction.Create(OpCodes.Ldc_I4, 0x5A3C);
@@ -177,10 +180,12 @@ namespace Confuser.Protections {
 
                 var innerTryStart = originalInstructions[0];
                 body.Instructions.Add(filterStart);
-                body.Instructions.Add(filterFalse);
+                body.Instructions.Add(filterNull);
+                body.Instructions.Add(filterCgt);
+                body.Instructions.Add(filterZero);
+                body.Instructions.Add(filterCeq);
                 body.Instructions.Add(filterEnd);
                 body.Instructions.Add(innerHandlerStart);
-                body.Instructions.Add(innerHandlerLeave);
                 body.Instructions.Add(innerDone);
                 body.Instructions.Add(outerHandlerStart);
                 body.Instructions.Add(outerHandlerXor);

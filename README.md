@@ -35,6 +35,7 @@ Obfuscation Features
 * **EH region stitching** nested `try`/`filter`/`fault`/`finally`/`leave`
 * **Multi-dimensional tables** rank-2 constants and non-zero lower-bound dispatch arrays
 * **State capsules** (`initblk`/`stobj`/`cpblk`/`ldobj`/`sizeof` and truncation arithmetic)
+* **de4dot metadata trap** (generic-interface MemberRefs with invisible Unicode names)
 * Disable **decompilers**
 * **Embedding dependency**
 * **Compressing output**
@@ -61,8 +62,14 @@ pwsh -NoProfile -File tools/de4dot-pipeline.ps1
 # Targeted profiles
 pwsh -NoProfile -File tools/de4dot-pipeline.ps1 -Profiles rename,typescramble,full -Passes 2
 
+# Parallel profiles
+pwsh -NoProfile -File tools/de4dot-pipeline.ps1 -ThrottleLimit 4
+
 # Rebuild the locally forked de4dot submodule before running
 pwsh -NoProfile -File tools/de4dot-pipeline.ps1 -BuildDe4dot
+
+# de4dot strategy matrix (default, --dont-rename, --keep-names, cflow options)
+pwsh -NoProfile -File tools/run-de4dot-matrix.ps1 -Profiles rename,new_stack,full -ThrottleLimit 4
 ```
 
 The pipeline:
