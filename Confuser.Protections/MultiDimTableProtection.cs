@@ -117,6 +117,7 @@ namespace Confuser.Protections {
                 MethodDef getConstantMethod = null;
                 MethodDef mapDispatchMethod = null;
                 TypeSpec array2DType = null;
+                TypeSpec dispatchArrayType = null;
                 int dispatchCount = 0;
                 int lowerBound = 0;
                 int dispatchMask = 0;
@@ -163,9 +164,15 @@ namespace Confuser.Protections {
                     lowerBound = 3 + random.NextInt32(5);
                     dispatchMask = 0x1357 + random.NextInt32(0x2000);
 
+                    var dispatchArraySig = new ArraySig(
+                        corLib.Int32,
+                        1,
+                        new uint[] { (uint)dispatchCount },
+                        new int[] { lowerBound });
+                    dispatchArrayType = new TypeSpecUser(dispatchArraySig);
                     dispatchTableField = new FieldDefUser(
                         MetadataProtectionUtils.RandomName(random),
-                        new FieldSig(arrayClassSig),
+                        new FieldSig(dispatchArraySig),
                         FieldAttributes.Private | FieldAttributes.Static);
                     helperType.Fields.Add(dispatchTableField);
                     marker.Mark(dispatchTableField, Parent);
@@ -264,6 +271,7 @@ namespace Confuser.Protections {
                     cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ldloc, boundsLocal));
                     cctorBody.Instructions.Add(Instruction.Create(OpCodes.Call, MakeMemberRef(module, arrayRef, "CreateInstance",
                         MethodSig.CreateStatic(arrayClassSig, new ClassSig(typeRef), intArraySig, intArraySig))));
+                    cctorBody.Instructions.Add(Instruction.Create(OpCodes.Castclass, dispatchArrayType));
                     cctorBody.Instructions.Add(Instruction.Create(OpCodes.Stsfld, dispatchTableField));
 
                     for (int i = 0; i < dispatchCount; i++) {

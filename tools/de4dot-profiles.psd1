@@ -98,6 +98,13 @@
             @{ id = 'de4dot trap' }
         )
     }
+    modreq_proxies = @{
+        Description = 'MethodImpl + generic phantom with required modifiers'
+        Protections = @(
+            @{ id = 'methodimpl'; args = @{ useRequiredModifiers = 'true' } },
+            @{ id = 'generic phantom'; args = @{ useRequiredModifiers = 'true' } }
+        )
+    }
     ideas = @{
         Description = 'Five ideas protections'
         Protections = @(

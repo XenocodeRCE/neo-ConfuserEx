@@ -37,6 +37,7 @@ namespace Confuser.Protections {
                 if (maxTargets <= 0)
                     return;
                 bool customModifiers = MetadataProtectionUtils.GetBoolParameter(context, parameters, "customModifiers", true);
+                bool useRequiredModifiers = MetadataProtectionUtils.GetBoolParameter(context, parameters, "useRequiredModifiers", false);
 
                 ModuleDef module = context.CurrentModule;
                 if (module == null)
@@ -81,7 +82,7 @@ namespace Confuser.Protections {
                 TypeDef modifierType = customModifiers ? CreateModifierType(module, random, marker) : null;
 
                 foreach (var target in targets) {
-                    var proxy = CreateProxy(module, target, random, marker, touchMethod, phantomInterface, modifierType);
+                    var proxy = CreateProxy(module, target, random, marker, touchMethod, phantomInterface, modifierType, useRequiredModifiers);
                     if (proxy == null)
                         continue;
 
@@ -151,10 +152,10 @@ namespace Confuser.Protections {
                 return type;
             }
 
-            static TypeSig AddModifier(TypeSig sig, TypeDef modifierType) {
+            static TypeSig AddModifier(TypeSig sig, TypeDef modifierType, bool required) {
                 if (modifierType == null || sig == null || MetadataProtectionUtils.IsVoid(sig))
                     return sig;
-                return new CModOptSig(modifierType, sig);
+                return required ? (TypeSig)new CModReqdSig(modifierType, sig) : new CModOptSig(modifierType, sig);
             }
 
             TypeDef CreatePhantomInterface(ModuleDef module, RandomGenerator random, IMarkerService marker, out MethodDef touchMethod) {
@@ -220,14 +221,14 @@ namespace Confuser.Protections {
                 marker.Mark(touch, Parent);
             }
 
-            MethodDef CreateProxy(ModuleDef module, MethodDef target, RandomGenerator random, IMarkerService marker, MethodDef touchMethod, TypeDef phantomInterface, TypeDef modifierType) {
+            MethodDef CreateProxy(ModuleDef module, MethodDef target, RandomGenerator random, IMarkerService marker, MethodDef touchMethod, TypeDef phantomInterface, TypeDef modifierType, bool useRequiredModifiers) {
                 var sig = target.MethodSig;
-                TypeSig retType = AddModifier(sig.RetType, modifierType);
+                TypeSig retType = AddModifier(sig.RetType, modifierType, useRequiredModifiers);
                 var proxyParams = new List<TypeSig>();
                 if (!target.IsStatic)
-                    proxyParams.Add(AddModifier(new ClassSig(target.DeclaringType), modifierType));
+                    proxyParams.Add(AddModifier(new ClassSig(target.DeclaringType), modifierType, useRequiredModifiers));
                 foreach (var param in sig.Params)
-                    proxyParams.Add(AddModifier(param, modifierType));
+                    proxyParams.Add(AddModifier(param, modifierType, useRequiredModifiers));
 
                 var proxySig = MethodSig.CreateStaticGeneric(2, retType, proxyParams.ToArray());
                 var proxy = new MethodDefUser(

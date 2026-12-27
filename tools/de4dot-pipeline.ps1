@@ -244,6 +244,8 @@ function Get-BinaryMetrics {
         $stobjCount = 0
         $sizeofCount = 0
         $modOptCount = 0
+        $modReqCount = 0
+        $fnPtrCount = 0
         $multiDimArrayFields = 0
 
         foreach ($type in $module.GetTypes()) {
@@ -251,6 +253,7 @@ function Get-BinaryMetrics {
             foreach ($field in $type.Fields) {
                 $ft = $field.FieldType
                 if ($ft -is [dnlib.DotNet.ArraySig] -and $ft.Rank -gt 1) { $multiDimArrayFields++ }
+                if ($ft -is [dnlib.DotNet.FnPtrSig]) { $fnPtrCount++ }
             }
             foreach ($method in $type.Methods) {
                 $methodCount++
@@ -259,7 +262,7 @@ function Get-BinaryMetrics {
                     foreach ($sig in $sigs) {
                         $cursor = $sig
                         while ($cursor -is [dnlib.DotNet.ModifierSig]) {
-                            if (-not $cursor.IsRequiredModifier) { $modOptCount++ }
+                            if ($cursor.IsRequiredModifier) { $modReqCount++ } else { $modOptCount++ }
                             $cursor = $cursor.Next
                         }
                     }
@@ -269,6 +272,9 @@ function Get-BinaryMetrics {
                 $body = $method.Body
                 $instructionCount += $body.Instructions.Count
                 $localCount += $body.Variables.Count
+                foreach ($local in $body.Variables) {
+                    if ($local.Type -is [dnlib.DotNet.FnPtrSig]) { $fnPtrCount++ }
+                }
                 $ehCount += $body.ExceptionHandlers.Count
                 foreach ($handler in $body.ExceptionHandlers) {
                     switch ([string]$handler.HandlerType) {
@@ -342,6 +348,8 @@ function Get-BinaryMetrics {
             Stobj = $stobjCount
             Sizeof = $sizeofCount
             ModOpt = $modOptCount
+            ModReq = $modReqCount
+            FnPtr = $fnPtrCount
             MultiDimArrayFields = $multiDimArrayFields
             ProgramType = $programName
             ProgramToken = $programToken

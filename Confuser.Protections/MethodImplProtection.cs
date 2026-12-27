@@ -56,11 +56,12 @@ namespace Confuser.Protections {
                     instantiations = 8;
                 bool useJmp = MetadataProtectionUtils.GetBoolParameter(context, parameters, "useJmp", true);
                 bool customModifiers = MetadataProtectionUtils.GetBoolParameter(context, parameters, "customModifiers", true);
+                bool useRequiredModifiers = MetadataProtectionUtils.GetBoolParameter(context, parameters, "useRequiredModifiers", false);
                 TypeDef modifierType = customModifiers ? CreateModifierType(module, random, marker) : null;
 
                 var dispatchRefs = new Dictionary<MethodDef, List<MemberRef>>();
                 foreach (var target in targets) {
-                    var memberRefs = CreateInterfaceForTarget(module, target, random, marker, instantiations, modifierType);
+                    var memberRefs = CreateInterfaceForTarget(module, target, random, marker, instantiations, modifierType, useRequiredModifiers);
                     if (memberRefs != null && memberRefs.Count > 0)
                         dispatchRefs[target] = memberRefs;
                 }
@@ -71,7 +72,7 @@ namespace Confuser.Protections {
                 RewriteCallSites(module, dispatchRefs, random);
 
                 foreach (var target in dispatchRefs.Keys) {
-                    CreateBodyMethod(module, target, dispatchRefs[target], random, marker, useJmp, modifierType);
+                    CreateBodyMethod(module, target, dispatchRefs[target], random, marker, useJmp, modifierType, useRequiredModifiers);
                 }
             }
 
@@ -87,15 +88,15 @@ namespace Confuser.Protections {
                 return type;
             }
 
-            static MethodSig DecorateSignature(MethodSig sig, TypeDef modifierType) {
+            static MethodSig DecorateSignature(MethodSig sig, TypeDef modifierType, bool required) {
                 if (sig == null || modifierType == null)
                     return sig;
                 var clone = sig.Clone();
                 if (clone.RetType != null && !MetadataProtectionUtils.IsVoid(clone.RetType))
-                    clone.RetType = new CModOptSig(modifierType, clone.RetType);
+                    clone.RetType = required ? (TypeSig)new CModReqdSig(modifierType, clone.RetType) : new CModOptSig(modifierType, clone.RetType);
                 for (int i = 0; i < clone.Params.Count; i++) {
                     if (clone.Params[i] != null)
-                        clone.Params[i] = new CModOptSig(modifierType, clone.Params[i]);
+                        clone.Params[i] = required ? (TypeSig)new CModReqdSig(modifierType, clone.Params[i]) : new CModOptSig(modifierType, clone.Params[i]);
                 }
                 return clone;
             }
@@ -138,7 +139,7 @@ namespace Confuser.Protections {
                 return true;
             }
 
-            List<MemberRef> CreateInterfaceForTarget(ModuleDef module, MethodDef target, RandomGenerator random, IMarkerService marker, int instantiations, TypeDef modifierType) {
+            List<MemberRef> CreateInterfaceForTarget(ModuleDef module, MethodDef target, RandomGenerator random, IMarkerService marker, int instantiations, TypeDef modifierType, bool useRequiredModifiers) {
                 var iface = new TypeDefUser(MetadataProtectionUtils.UniqueTypeName(module, random), (ITypeDefOrRef)null);
                 iface.Attributes = TypeAttributes.Interface | TypeAttributes.Abstract |
                     TypeAttributes.NotPublic | TypeAttributes.AutoLayout | TypeAttributes.AnsiClass |
@@ -150,7 +151,7 @@ namespace Confuser.Protections {
                 string interfaceMethodName = MetadataProtectionUtils.RandomName(random, 3, 6);
                 var interfaceMethod = new MethodDefUser(
                     interfaceMethodName,
-                    DecorateSignature(target.MethodSig, modifierType),
+                    DecorateSignature(target.MethodSig, modifierType, useRequiredModifiers),
                     MethodImplAttributes.IL | MethodImplAttributes.Managed,
                     MethodAttributes.Public | MethodAttributes.Virtual |
                     MethodAttributes.Abstract | MethodAttributes.HideBySig);
@@ -212,10 +213,10 @@ namespace Confuser.Protections {
                 }
             }
 
-            void CreateBodyMethod(ModuleDef module, MethodDef target, List<MemberRef> interfaceRefs, RandomGenerator random, IMarkerService marker, bool useJmp, TypeDef modifierType) {
+            void CreateBodyMethod(ModuleDef module, MethodDef target, List<MemberRef> interfaceRefs, RandomGenerator random, IMarkerService marker, bool useJmp, TypeDef modifierType, bool useRequiredModifiers) {
                 var bodyMethod = new MethodDefUser(
                     MetadataProtectionUtils.UniqueMethodName(target.DeclaringType, random),
-                    DecorateSignature(target.MethodSig, modifierType),
+                    DecorateSignature(target.MethodSig, modifierType, useRequiredModifiers),
                     MethodImplAttributes.IL | MethodImplAttributes.Managed,
                     MethodAttributes.Private | MethodAttributes.Final | MethodAttributes.Virtual |
                     MethodAttributes.NewSlot | MethodAttributes.HideBySig);

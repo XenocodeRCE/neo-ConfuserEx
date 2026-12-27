@@ -36,6 +36,7 @@ namespace Confuser.Protections {
                     return;
                 bool includeInstance = MetadataProtectionUtils.GetBoolParameter(context, parameters, "includeInstance", true);
                 bool includeVirtual = MetadataProtectionUtils.GetBoolParameter(context, parameters, "includeVirtual", true);
+                bool usePointerLocals = MetadataProtectionUtils.GetBoolParameter(context, parameters, "usePointerLocals", true);
 
                 var signatures = new Dictionary<MethodDef, MethodSig>();
                 int rewritten = 0;
@@ -48,6 +49,7 @@ namespace Confuser.Protections {
                     var body = method.Body;
                     var protectedInstructions = CollectProtectedInstructions(body);
                     var virtualLocals = new Dictionary<MethodDef, Tuple<Local, Local[]>>();
+                    var pointerLocals = new Dictionary<MethodDef, Local>();
                     for (int i = 0; i < body.Instructions.Count && rewritten < maxCalls; i++) {
                         var instruction = body.Instructions[i];
                         bool isCall = instruction.OpCode.Code == Code.Call;
@@ -72,10 +74,31 @@ namespace Confuser.Protections {
                         }
 
                         if (isCall) {
-                            var calli = Instruction.Create(OpCodes.Calli, callsite);
-                            body.Instructions[i] = calli;
-                            body.Instructions.Insert(i, Instruction.Create(OpCodes.Ldftn, target));
-                            i++;
+                            if (usePointerLocals) {
+                                Local pointerLocal;
+                                if (!pointerLocals.TryGetValue(target, out pointerLocal)) {
+                                    pointerLocal = new Local(new FnPtrSig(callsite.Clone()));
+                                    body.Variables.Add(pointerLocal);
+                                    body.InitLocals = true;
+                                    pointerLocals[target] = pointerLocal;
+                                }
+                                var sequence = new[] {
+                                    Instruction.Create(OpCodes.Ldftn, target),
+                                    Instruction.Create(OpCodes.Stloc, pointerLocal),
+                                    Instruction.Create(OpCodes.Ldloc, pointerLocal),
+                                    Instruction.Create(OpCodes.Calli, callsite)
+                                };
+                                body.Instructions[i] = sequence[0];
+                                for (int j = 1; j < sequence.Length; j++)
+                                    body.Instructions.Insert(i + j, sequence[j]);
+                                i += sequence.Length - 1;
+                            }
+                            else {
+                                var calli = Instruction.Create(OpCodes.Calli, callsite);
+                                body.Instructions[i] = calli;
+                                body.Instructions.Insert(i, Instruction.Create(OpCodes.Ldftn, target));
+                                i++;
+                            }
                             rewritten++;
                         }
                         else {
@@ -97,12 +120,32 @@ namespace Confuser.Protections {
                             for (int p = locals.Item2.Length - 1; p >= 0; p--)
                                 sequence.Add(Instruction.Create(OpCodes.Stloc, locals.Item2[p]));
                             sequence.Add(Instruction.Create(OpCodes.Stloc, locals.Item1));
-                            sequence.Add(Instruction.Create(OpCodes.Ldloc, locals.Item1));
-                            foreach (var argLocal in locals.Item2)
-                                sequence.Add(Instruction.Create(OpCodes.Ldloc, argLocal));
-                            sequence.Add(Instruction.Create(OpCodes.Ldloc, locals.Item1));
-                            sequence.Add(Instruction.Create(OpCodes.Ldvirtftn, target));
-                            sequence.Add(Instruction.Create(OpCodes.Calli, callsite));
+
+                            if (usePointerLocals) {
+                                Local pointerLocal;
+                                if (!pointerLocals.TryGetValue(target, out pointerLocal)) {
+                                    pointerLocal = new Local(new FnPtrSig(callsite.Clone()));
+                                    body.Variables.Add(pointerLocal);
+                                    body.InitLocals = true;
+                                    pointerLocals[target] = pointerLocal;
+                                }
+                                sequence.Add(Instruction.Create(OpCodes.Ldloc, locals.Item1));
+                                sequence.Add(Instruction.Create(OpCodes.Ldvirtftn, target));
+                                sequence.Add(Instruction.Create(OpCodes.Stloc, pointerLocal));
+                                sequence.Add(Instruction.Create(OpCodes.Ldloc, locals.Item1));
+                                foreach (var argLocal in locals.Item2)
+                                    sequence.Add(Instruction.Create(OpCodes.Ldloc, argLocal));
+                                sequence.Add(Instruction.Create(OpCodes.Ldloc, pointerLocal));
+                                sequence.Add(Instruction.Create(OpCodes.Calli, callsite));
+                            }
+                            else {
+                                sequence.Add(Instruction.Create(OpCodes.Ldloc, locals.Item1));
+                                foreach (var argLocal in locals.Item2)
+                                    sequence.Add(Instruction.Create(OpCodes.Ldloc, argLocal));
+                                sequence.Add(Instruction.Create(OpCodes.Ldloc, locals.Item1));
+                                sequence.Add(Instruction.Create(OpCodes.Ldvirtftn, target));
+                                sequence.Add(Instruction.Create(OpCodes.Calli, callsite));
+                            }
 
                             body.Instructions[i] = sequence[0];
                             for (int j = 1; j < sequence.Count; j++)
