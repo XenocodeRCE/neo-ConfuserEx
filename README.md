@@ -26,7 +26,7 @@ Obfuscation Features
 * **Constant/resources** encryption
 * **Reference hiding** proxies
 * **Type scrambler** obfuscation (entry-point trampoline, fieldless types, BYREF/SZARRAY signatures)
-* **One-way type erasure** of static classes (merges members/fields/nested compiler types into one synthetic TypeDef, rewires `typeof`/`ldtoken`, merges static constructors)
+* **One-way type erasure**: static classes merge into one synthetic root (fields/methods/nested compiler types, `typeof`/`ldtoken` rewiring, `.cctor` merge), while eligible reference classes become closed instantiations of a shared generic `Template<T0..Tn, TMarker>` with nested-array markers, factory constructors, public-ctor marker dispatch, generic method-handle fixes and rewritten signatures/MemberRefs/TypeSpecs
 * **MethodImpl** interface dispatch weaving (generic instantiations, `jmp` slots, `modopt`/`modreq` proxy signatures)
 * **Return-type overload**, **custom-modifier** and member-kind **collision** metadata
 * **FieldRVA alias** ExplicitLayout overlapping capsules

@@ -92,11 +92,11 @@
         Protections = @(@{ id = 'de4dot trap' })
     }
     type_erasure = @{
-        Description = 'One-way static type erasure only'
+        Description = 'One-way static + template instance type erasure only'
         Protections = @(@{ id = 'type erasure' })
     }
     rename_type_erasure = @{
-        Description = 'Rename + one-way static type erasure'
+        Description = 'Rename + one-way static + template instance type erasure'
         Protections = @(
             @{ id = 'rename' },
             @{ id = 'type erasure' }

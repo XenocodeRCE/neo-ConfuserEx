@@ -132,6 +132,7 @@
     <Compile Include="StateCapsuleProtection.cs" />
     <Compile Include="TypedRefProtection.cs" />
     <Compile Include="TypeErasureProtection.cs" />
+    <Compile Include="TemplateTypeErasure.cs" />
     <Compile Include="TypeScrambler\AnalyzePhase.cs" />
     <Compile Include="TypeScrambler\ScramblePhase.cs" />
     <Compile Include="TypeScrambler\Scrambler\Analyzers\ContextAnalyzer.cs" />

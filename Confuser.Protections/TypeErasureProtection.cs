@@ -8,14 +8,14 @@ using System.Linq;
 
 namespace Confuser.Protections {
     // ECMA-335 II.22.37 requires every runtime type to have a TypeDef, so the closest
-    // one-way equivalent to renaming is consolidating whole TypeDefs into a surviving one.
+    // one-way equivalent to renaming is consolidating whole TypeDefs into surviving ones.
     [BeforeProtection("BahNahNah.typescramble")]
     internal class TypeErasureProtection : Protection {
         public const string _Id = "type erasure";
         public const string _FullId = "BahNahNah.TypeErasure";
 
         public override string Name => "Type Erasure";
-        public override string Description => "Erases eligible type definitions by merging them into a single synthetic type and rewiring all references.";
+        public override string Description => "Erases eligible type definitions into a synthetic static root or closed instantiations of a shared generic template.";
         public override string Id => _Id;
         public override string FullId => _FullId;
         public override ProtectionPreset Preset => ProtectionPreset.None;
@@ -31,7 +31,7 @@ namespace Confuser.Protections {
             public TypeErasurePhase(TypeErasureProtection parent) : base(parent) { }
 
             public override ProtectionTargets Targets => ProtectionTargets.Modules;
-            public override string Name => "One-way static type erasure";
+            public override string Name => "One-way type erasure";
 
             protected override void Execute(ConfuserContext context, ProtectionParameters parameters) {
                 var random = context.Registry.GetService<IRandomService>().GetRandomGenerator(_FullId);
@@ -46,58 +46,58 @@ namespace Confuser.Protections {
                         .OrderBy(t => t.MDToken.Raw)
                         .Take(maxTypes)
                         .ToList();
-                    if (candidates.Count == 0)
-                        continue;
+                    if (candidates.Count > 0) {
+                        var targetSet = new HashSet<TypeDef>(candidates);
+                        var unsupported = FindUnsupportedReferences(module, targetSet);
+                        candidates = candidates.Where(t => !unsupported.Contains(t)).ToList();
+                    }
+                    if (candidates.Count > 0) {
+                        bool beforeFieldInit = candidates.All(t => t.IsBeforeFieldInit);
+                        var canonical = new TypeDefUser(string.Empty, MetadataProtectionUtils.UniqueTypeName(module, random));
+                        canonical.BaseType = module.CorLibTypes.GetTypeRef("System", "Object");
+                        canonical.Attributes =
+                            TypeAttributes.NotPublic |
+                            TypeAttributes.AutoLayout |
+                            TypeAttributes.Class |
+                            TypeAttributes.AnsiClass |
+                            TypeAttributes.Abstract |
+                            TypeAttributes.Sealed |
+                            (beforeFieldInit ? TypeAttributes.BeforeFieldInit : 0);
+                        module.Types.Add(canonical);
+                        marker.Mark(canonical, Parent);
 
-                    var targetSet = new HashSet<TypeDef>(candidates);
-                    var unsupported = FindUnsupportedReferences(module, targetSet);
-                    candidates = candidates.Where(t => !unsupported.Contains(t)).ToList();
-                    if (candidates.Count == 0)
-                        continue;
-
-                    bool beforeFieldInit = candidates.All(t => t.IsBeforeFieldInit);
-                    var canonical = new TypeDefUser(string.Empty, MetadataProtectionUtils.UniqueTypeName(module, random));
-                    canonical.BaseType = module.CorLibTypes.GetTypeRef("System", "Object");
-                    canonical.Attributes =
-                        TypeAttributes.NotPublic |
-                        TypeAttributes.AutoLayout |
-                        TypeAttributes.Class |
-                        TypeAttributes.AnsiClass |
-                        TypeAttributes.Abstract |
-                        TypeAttributes.Sealed |
-                        (beforeFieldInit ? TypeAttributes.BeforeFieldInit : 0);
-                    module.Types.Add(canonical);
-                    marker.Mark(canonical, Parent);
-
-                    var cctors = new List<MethodDef>();
-                    foreach (var type in candidates) {
-                        foreach (var field in type.Fields.ToList()) {
-                            field.Name = UniqueFieldName(canonical, random);
-                            field.DeclaringType = canonical;
-                        }
-
-                        foreach (var method in type.Methods.ToList()) {
-                            if (method.Name == ".cctor") {
-                                cctors.Add(method);
-                                continue;
+                        var cctors = new List<MethodDef>();
+                        foreach (var type in candidates) {
+                            foreach (var field in type.Fields.ToList()) {
+                                field.Name = UniqueFieldName(canonical, random);
+                                field.DeclaringType = canonical;
                             }
-                            method.Name = UniqueMethodName(canonical, random);
-                            method.DeclaringType = canonical;
+
+                            foreach (var method in type.Methods.ToList()) {
+                                if (method.Name == ".cctor") {
+                                    cctors.Add(method);
+                                    continue;
+                                }
+                                method.Name = UniqueMethodName(canonical, random);
+                                method.DeclaringType = canonical;
+                            }
+
+                            foreach (var nested in type.NestedTypes.ToList()) {
+                                nested.DeclaringType = canonical;
+                                RenameNestedTree(nested, random);
+                            }
                         }
 
-                        foreach (var nested in type.NestedTypes.ToList()) {
-                            nested.DeclaringType = canonical;
-                            RenameNestedTree(nested, random);
-                        }
+                        MergeConstructors(canonical, cctors, marker, module, Parent);
+
+                        foreach (var type in candidates)
+                            module.Types.Remove(type);
+
+                        var targetSet = new HashSet<TypeDef>(candidates);
+                        RewriteTypeOperands(module, targetSet, canonical);
                     }
 
-                    MergeConstructors(canonical, cctors, marker, module, Parent);
-
-                    foreach (var type in candidates)
-                        module.Types.Remove(type);
-
-                    targetSet = new HashSet<TypeDef>(candidates);
-                    RewriteTypeOperands(module, targetSet, canonical);
+                    TemplateTypeErasure.Apply(module, random, marker, Parent);
                 }
             }
 
