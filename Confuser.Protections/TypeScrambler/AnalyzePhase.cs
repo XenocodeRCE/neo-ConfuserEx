@@ -117,19 +117,22 @@ namespace Confuser.Protections.TypeScramble {
                 var scanned = new ScannedType(service, type, settings.MaxGenericParameters);
                 scanned.AddGenericConstraints = settings.GenericConstraints;
                 scanned.Scan();
-                if (scanned.IsScrambled) {
-                    candidates.Add(scanned);
-                    settingsByType[scanned] = settings;
-                }
+                candidates.Add(scanned);
+                settingsByType[scanned] = settings;
                 context.CheckCancellation();
             }
 
             foreach (var scanned in FilterAcyclic(candidates)) {
-                service.AddScannedItem(scanned);
                 var settings = settingsByType[scanned];
                 var random = GetRandom(context, scanned);
+                bool seeded = false;
+                if (!scanned.IsScrambled && scanned.TargetType.Methods.Count > 0) {
+                    AddNoiseGenerics(scanned, Math.Max(1, settings.GenericNoise));
+                    seeded = true;
+                }
+                service.AddScannedItem(scanned);
                 if (scanned.IsScrambled) {
-                    if (settings.GenericNoise > 0)
+                    if (!seeded && settings.GenericNoise > 0)
                         AddNoiseGenerics(scanned, settings.GenericNoise);
                     if (settings.ShuffleGenerics)
                         scanned.ShuffleGenerics(random);
@@ -272,7 +275,7 @@ namespace Confuser.Protections.TypeScramble {
                     return false;
             }
 
-            return hasField;
+            return hasField || type.Methods.Count > 0;
         }
 
         static bool HasUnsupportedType(TypeSig sig) {
@@ -379,8 +382,6 @@ namespace Confuser.Protections.TypeScramble {
                 .OrderBy(m => m.MDToken.Raw);
 
             foreach(MethodDef method in methods.WithProgress(context.Logger)) {
-                if (service.IsTypeScrambled(method.DeclaringType))
-                    continue;
                 if (!CanScrambleMethod(method))
                     continue;
 

@@ -25,11 +25,13 @@ Obfuscation Features
 * **Control flow** obfuscation
 * **Constant/resources** encryption
 * **Reference hiding** proxies
-* **Type scrambler** obfuscation (entry-point trampoline, BYREF/SZARRAY signatures)
+* **Type scrambler** obfuscation (entry-point trampoline, fieldless types, BYREF/SZARRAY signatures)
 * **MethodImpl** interface dispatch weaving (generic instantiations, `jmp` slots)
 * **Return-type overload**, **custom-modifier** and member-kind **collision** metadata
 * **FieldRVA alias** ExplicitLayout overlapping capsules
 * **Generic phantom** constrained proxies (recursive generic constraints)
+* **Calli proxy** (`ldftn`/`calli` indirect calls)
+* **TypedRef** constant transport (`mkrefany`/`refanyval`)
 * Disable **decompilers**
 * **Embedding dependency**
 * **Compressing output**

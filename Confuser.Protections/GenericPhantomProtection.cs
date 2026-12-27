@@ -36,6 +36,7 @@ namespace Confuser.Protections {
                 int maxTargets = MetadataProtectionUtils.GetIntParameter(context, parameters, "maxTargets", 64);
                 if (maxTargets <= 0)
                     return;
+                bool customModifiers = MetadataProtectionUtils.GetBoolParameter(context, parameters, "customModifiers", true);
 
                 ModuleDef module = context.CurrentModule;
                 if (module == null)
@@ -77,9 +78,10 @@ namespace Confuser.Protections {
                 var markerPairs = new List<Tuple<TypeDef, TypeDef>>();
                 for (int i = 0; i < 4; i++)
                     markerPairs.Add(CreateMarkerPair(module, random, marker, phantomInterface, touchMethod));
+                TypeDef modifierType = customModifiers ? CreateModifierType(module, random, marker) : null;
 
                 foreach (var target in targets) {
-                    var proxy = CreateProxy(module, target, random, marker, touchMethod, phantomInterface);
+                    var proxy = CreateProxy(module, target, random, marker, touchMethod, phantomInterface, modifierType);
                     if (proxy == null)
                         continue;
 
@@ -135,6 +137,24 @@ namespace Confuser.Protections {
                         return false;
                 }
                 return true;
+            }
+
+            TypeDef CreateModifierType(ModuleDef module, RandomGenerator random, IMarkerService marker) {
+                var type = new TypeDefUser(
+                    MetadataProtectionUtils.UniqueTypeName(module, random),
+                    module.CorLibTypes.GetTypeRef("System", "Object"));
+                type.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed |
+                    TypeAttributes.Class | TypeAttributes.AnsiClass |
+                    TypeAttributes.AutoLayout | TypeAttributes.BeforeFieldInit;
+                module.Types.Add(type);
+                marker.Mark(type, Parent);
+                return type;
+            }
+
+            static TypeSig AddModifier(TypeSig sig, TypeDef modifierType) {
+                if (modifierType == null || sig == null || MetadataProtectionUtils.IsVoid(sig) || sig.IsByRef)
+                    return sig;
+                return new CModOptSig(modifierType, sig);
             }
 
             TypeDef CreatePhantomInterface(ModuleDef module, RandomGenerator random, IMarkerService marker, out MethodDef touchMethod) {
@@ -200,14 +220,14 @@ namespace Confuser.Protections {
                 marker.Mark(touch, Parent);
             }
 
-            MethodDef CreateProxy(ModuleDef module, MethodDef target, RandomGenerator random, IMarkerService marker, MethodDef touchMethod, TypeDef phantomInterface) {
+            MethodDef CreateProxy(ModuleDef module, MethodDef target, RandomGenerator random, IMarkerService marker, MethodDef touchMethod, TypeDef phantomInterface, TypeDef modifierType) {
                 var sig = target.MethodSig;
-                TypeSig retType = sig.RetType;
+                TypeSig retType = AddModifier(sig.RetType, modifierType);
                 var proxyParams = new List<TypeSig>();
                 if (!target.IsStatic)
-                    proxyParams.Add(new ClassSig(target.DeclaringType));
+                    proxyParams.Add(AddModifier(new ClassSig(target.DeclaringType), modifierType));
                 foreach (var param in sig.Params)
-                    proxyParams.Add(param);
+                    proxyParams.Add(AddModifier(param, modifierType));
 
                 var proxySig = MethodSig.CreateStaticGeneric(2, retType, proxyParams.ToArray());
                 var proxy = new MethodDefUser(

@@ -97,7 +97,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
             }
 
             for (int i = 0; i < body.Instructions.Count; i++) {
-                RewriteInstruction(method.Module, context, body.Instructions, i);
+                RewriteInstruction(method.Module, context, method, body.Instructions, i);
             }
 
             FixMethodHandles(method.Module, body);
@@ -160,7 +160,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
             return method;
         }
 
-        private void RewriteInstruction(ModuleDef module, TypeDef context, IList<Instruction> instructions, int index) {
+        private void RewriteInstruction(ModuleDef module, TypeDef context, MethodDef caller, IList<Instruction> instructions, int index) {
             var instruction = instructions[index];
             var operand = instruction.Operand;
             if (operand == null)
@@ -189,9 +189,16 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
             }
 
             if (operand is MethodDef) {
-                var newMethod = RewriteMethodDef(module, (MethodDef)operand, context);
-                if (newMethod != null)
+                var target = (MethodDef)operand;
+                var newMethod = RewriteMethodDef(module, target, context);
+                var scannedTarget = service.GetItem(target.MDToken) as ScannedMethod;
+                if (scannedTarget != null && scannedTarget.IsScrambled) {
+                    var scannedCaller = caller != null ? service.GetItem(caller.MDToken) as ScannedMethod : null;
+                    var genericSig = scannedTarget.CreateGenericMethodSig(scannedCaller);
+                    instruction.Operand = new MethodSpecUser(newMethod ?? (IMethodDefOrRef)target, genericSig);
+                } else if (newMethod != null) {
                     instruction.Operand = newMethod;
+                }
                 return;
             }
 
