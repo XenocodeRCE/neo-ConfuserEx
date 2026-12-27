@@ -91,6 +91,24 @@
         Description = 'de4dot Unicode generic-interface trap only'
         Protections = @(@{ id = 'de4dot trap' })
     }
+    type_erasure = @{
+        Description = 'One-way static type erasure only'
+        Protections = @(@{ id = 'type erasure' })
+    }
+    rename_type_erasure = @{
+        Description = 'Rename + one-way static type erasure'
+        Protections = @(
+            @{ id = 'rename' },
+            @{ id = 'type erasure' }
+        )
+    }
+    type_erasure_ts = @{
+        Description = 'Type erasure + TypeScrambler'
+        Protections = @(
+            @{ id = 'type erasure' },
+            @{ id = 'typescramble' }
+        )
+    }
     rename_de4dot_trap = @{
         Description = 'Rename + de4dot Unicode generic-interface trap'
         Protections = @(
@@ -135,8 +153,9 @@
         )
     }
     new_stack = @{
-        Description = 'All metadata/generic/indirect/EH/table/capsule protections'
+        Description = 'Type erasure + all metadata/generic/indirect/EH/table/capsule protections'
         Protections = @(
+            @{ id = 'type erasure' },
             @{ id = 'methodimpl' },
             @{ id = 'returntype overload' },
             @{ id = 'member collision' },
@@ -202,6 +221,7 @@
         Description = 'Rename + all new stack protections'
         Protections = @(
             @{ id = 'rename' },
+            @{ id = 'type erasure' },
             @{ id = 'methodimpl' },
             @{ id = 'returntype overload' },
             @{ id = 'member collision' },
@@ -218,6 +238,7 @@
         Description = 'Full protection stack'
         Protections = @(
             @{ id = 'rename' },
+            @{ id = 'type erasure' },
             @{ id = 'ctrl flow' },
             @{ id = 'ref proxy' },
             @{ id = 'resources' },

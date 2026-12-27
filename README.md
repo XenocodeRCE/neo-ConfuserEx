@@ -26,6 +26,7 @@ Obfuscation Features
 * **Constant/resources** encryption
 * **Reference hiding** proxies
 * **Type scrambler** obfuscation (entry-point trampoline, fieldless types, BYREF/SZARRAY signatures)
+* **One-way type erasure** of static classes (merges members/fields/nested compiler types into one synthetic TypeDef, rewires `typeof`/`ldtoken`, merges static constructors)
 * **MethodImpl** interface dispatch weaving (generic instantiations, `jmp` slots, `modopt`/`modreq` proxy signatures)
 * **Return-type overload**, **custom-modifier** and member-kind **collision** metadata
 * **FieldRVA alias** ExplicitLayout overlapping capsules

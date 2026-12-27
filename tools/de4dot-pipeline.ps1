@@ -191,6 +191,7 @@ function Get-ProgramType {
     $ep = $Module.EntryPoint
     if ($null -eq $ep) { return $null }
     $decl = $ep.DeclaringType
+    if ($null -ne $decl -and @($decl.Methods).Count -gt 4) { return $decl }
     if ($ep.HasBody -and $ep.Body) {
         foreach ($ins in $ep.Body.Instructions) {
             if ($ins.OpCode.Code -ne 'Call' -and $ins.OpCode.Code -ne 'Callvirt') { continue }
