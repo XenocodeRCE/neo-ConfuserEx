@@ -132,7 +132,15 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
 
         public bool RegisterGeneric(TypeSig t) {
             t = NormalizeType(t);
-            if (t == null || t.IsSingleOrMultiDimensionalArray || t.IsByRef || t.IsPointer)
+            if (t == null)
+                return false;
+            var byRef = t as ByRefSig;
+            if (byRef != null)
+                return RegisterGeneric(byRef.Next);
+            var szArray = t as SZArraySig;
+            if (szArray != null)
+                return RegisterGeneric(szArray.Next);
+            if (t.IsSingleOrMultiDimensionalArray || t.IsByRef || t.IsPointer)
                 return false;
             if (t.ContainsGenericParameter || IsOpenGeneric(t))
                 return false;
@@ -201,16 +209,48 @@ namespace Confuser.Protections.TypeScramble.Scrambler {
 
         public TypeSig ConvertToGenericIfAvalible(TypeSig t) {
             TypeSig normalized = NormalizeType(t);
-            TypeSig newSig = GetGenericFromNormalized(normalized);
-            if(newSig != null && normalized.IsSingleOrMultiDimensionalArray) {
-                var tarr = normalized as SZArraySig;
-                if(tarr == null) {
-                    newSig = null;
-                } else {
-                    newSig = new SZArraySig(newSig);
+            if (normalized == null)
+                return null;
+
+            var wrappers = new List<byte>();
+            TypeSig core = normalized;
+            while (true) {
+                var byRef = core as ByRefSig;
+                if (byRef != null) {
+                    wrappers.Add(1);
+                    core = byRef.Next;
+                    continue;
                 }
+                var szArray = core as SZArraySig;
+                if (szArray != null) {
+                    wrappers.Add(2);
+                    core = szArray.Next;
+                    continue;
+                }
+                break;
             }
-            return newSig ?? normalized;
+
+            if (wrappers.Count == 0) {
+                var direct = GetGenericFromNormalized(normalized);
+                return direct ?? normalized;
+            }
+
+            if (core == null || core.ContainsGenericParameter || core.IsByRef || core.IsPointer ||
+                core.IsSingleOrMultiDimensionalArray || IsOpenGeneric(core))
+                return normalized;
+
+            GenericSig generic = GetGenericFromNormalized(core);
+            if (generic == null)
+                return normalized;
+
+            TypeSig result = generic;
+            for (int i = wrappers.Count - 1; i >= 0; i--) {
+                if (wrappers[i] == 1)
+                    result = new ByRefSig(result);
+                else
+                    result = new SZArraySig(result);
+            }
+            return result;
         }
 
         public GenericInstMethodSig CreateGenericMethodSig(ScannedItem from) {

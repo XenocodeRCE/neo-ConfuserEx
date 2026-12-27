@@ -36,11 +36,13 @@ namespace Confuser.Protections {
                 int maxDecoys = MetadataProtectionUtils.GetIntParameter(context, parameters, "maxDecoys", 64);
                 if (maxDecoys <= 0)
                     return;
+                bool useCustomModifiers = MetadataProtectionUtils.GetBoolParameter(context, parameters, "customModifiers", true);
 
                 var methods = parameters.Targets.OfType<MethodDef>()
                     .OrderBy(m => m.MDToken.Raw)
                     .ToList();
                 var signatureKeys = new Dictionary<TypeDef, HashSet<string>>();
+                var modifierTypes = new Dictionary<ModuleDef, TypeDef>();
                 int generated = 0;
 
                 foreach (var method in methods) {
@@ -64,6 +66,11 @@ namespace Confuser.Protections {
                         continue;
 
                     var decoySig = method.MethodSig.Clone();
+                    if (useCustomModifiers) {
+                        var modifierType = GetModifierType(method.Module, modifierTypes, random, marker);
+                        if (modifierType != null)
+                            decoyReturn = new CModOptSig(modifierType, decoyReturn);
+                    }
                     decoySig.RetType = decoyReturn;
                     string key = method.Name + "|" + MetadataProtectionUtils.MethodSignatureKey(decoySig);
                     if (keys.Contains(key))
@@ -118,6 +125,23 @@ namespace Confuser.Protections {
                 if (current == corLib.Object.FullName)
                     return corLib.String;
                 return corLib.Object;
+            }
+
+            TypeDef GetModifierType(ModuleDef module, IDictionary<ModuleDef, TypeDef> cache, RandomGenerator random, IMarkerService marker) {
+                TypeDef type;
+                if (cache.TryGetValue(module, out type))
+                    return type;
+
+                type = new TypeDefUser(
+                    MetadataProtectionUtils.UniqueTypeName(module, random),
+                    module.CorLibTypes.GetTypeRef("System", "Object"));
+                type.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed |
+                    TypeAttributes.Class | TypeAttributes.AnsiClass |
+                    TypeAttributes.AutoLayout | TypeAttributes.BeforeFieldInit;
+                module.Types.Add(type);
+                marker.Mark(type, Parent);
+                cache[module] = type;
+                return type;
             }
         }
     }

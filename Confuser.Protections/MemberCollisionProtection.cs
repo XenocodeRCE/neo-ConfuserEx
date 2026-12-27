@@ -128,9 +128,8 @@ namespace Confuser.Protections {
                     return;
 
                 var getterName = "get_" + collisionName;
-                if (type.Methods.Any(m => m.Name == getterName && m.MethodSig != null &&
-                    MetadataProtectionUtils.MethodSignatureKey(m.MethodSig) ==
-                    MetadataProtectionUtils.MethodSignatureKey(MethodSig.CreateStatic(type.Module.CorLibTypes.Int32))))
+                var setterName = "set_" + collisionName;
+                if (type.Methods.Any(m => m.Name == getterName || m.Name == setterName))
                     return;
 
                 var getter = new MethodDefUser(
@@ -138,18 +137,30 @@ namespace Confuser.Protections {
                     MethodSig.CreateStatic(type.Module.CorLibTypes.Int32),
                     MethodImplAttributes.IL | MethodImplAttributes.Managed,
                     MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig | MethodAttributes.SpecialName);
-                var body = new CilBody();
-                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
-                getter.Body = body;
+                var getterBody = new CilBody();
+                getterBody.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+                getterBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                getter.Body = getterBody;
                 type.Methods.Add(getter);
                 marker.Mark(getter, Parent);
+
+                var setter = new MethodDefUser(
+                    setterName,
+                    MethodSig.CreateStatic(type.Module.CorLibTypes.Void, type.Module.CorLibTypes.Int32),
+                    MethodImplAttributes.IL | MethodImplAttributes.Managed,
+                    MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig | MethodAttributes.SpecialName);
+                var setterBody = new CilBody();
+                setterBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                setter.Body = setterBody;
+                type.Methods.Add(setter);
+                marker.Mark(setter, Parent);
 
                 var property = new PropertyDefUser(
                     collisionName,
                     PropertySig.CreateStatic(type.Module.CorLibTypes.Int32),
                     (PropertyAttributes)0);
                 property.GetMethod = getter;
+                property.SetMethod = setter;
                 type.Properties.Add(property);
                 marker.Mark(property, Parent);
             }

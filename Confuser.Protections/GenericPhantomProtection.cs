@@ -74,28 +74,30 @@ namespace Confuser.Protections {
                     return;
 
                 var phantomInterface = CreatePhantomInterface(module, random, marker, out MethodDef touchMethod);
-                var structMarkers = new List<TypeDef>();
-                var classMarkers = new List<TypeDef>();
-                for (int i = 0; i < 3; i++)
-                    structMarkers.Add(CreateStructMarker(module, random, marker, phantomInterface, touchMethod));
-                for (int i = 0; i < 3; i++)
-                    classMarkers.Add(CreateClassMarker(module, random, marker));
+                var markerPairs = new List<Tuple<TypeDef, TypeDef>>();
+                for (int i = 0; i < 4; i++)
+                    markerPairs.Add(CreateMarkerPair(module, random, marker, phantomInterface, touchMethod));
 
                 foreach (var target in targets) {
                     var proxy = CreateProxy(module, target, random, marker, touchMethod, phantomInterface);
                     if (proxy == null)
                         continue;
 
-                    foreach (var instruction in callSites[target]) {
-                        var structMarker = structMarkers[random.NextInt32(structMarkers.Count)];
-                        var classMarker = classMarkers[random.NextInt32(classMarkers.Count)];
+                    var specs = new MethodSpecUser[markerPairs.Count];
+                    for (int i = 0; i < markerPairs.Count; i++) {
+                        var structMarker = markerPairs[i].Item1;
+                        var classMarker = markerPairs[i].Item2;
                         var genericSig = new GenericInstMethodSig(
                             new TypeSig[] {
                                 new ValueTypeSig(structMarker),
                                 new ClassSig(classMarker)
                             });
+                        specs[i] = new MethodSpecUser(proxy, genericSig);
+                    }
+
+                    foreach (var instruction in callSites[target]) {
                         instruction.OpCode = OpCodes.Call;
-                        instruction.Operand = new MethodSpecUser(proxy, genericSig);
+                        instruction.Operand = specs[random.NextInt32(specs.Length)];
                     }
                 }
             }
@@ -129,7 +131,7 @@ namespace Confuser.Protections {
                 if (sig.RetType.IsByRef || sig.RetType.IsPointer || sig.RetType is FnPtrSig)
                     return false;
                 foreach (var param in sig.Params) {
-                    if (param.IsByRef || param.IsPointer || param is FnPtrSig)
+                    if (param.IsPointer || param is FnPtrSig)
                         return false;
                 }
                 return true;
@@ -140,6 +142,8 @@ namespace Confuser.Protections {
                 iface.Attributes = TypeAttributes.Interface | TypeAttributes.Abstract |
                     TypeAttributes.NotPublic | TypeAttributes.AutoLayout | TypeAttributes.AnsiClass |
                     TypeAttributes.BeforeFieldInit;
+                iface.GenericParameters.Add(new GenericParamUser(0, GenericParamAttributes.Covariant,
+                    MetadataProtectionUtils.RandomName(random, 2, 4)));
                 module.Types.Add(iface);
                 marker.Mark(iface, Parent);
 
@@ -154,16 +158,35 @@ namespace Confuser.Protections {
                 return iface;
             }
 
-            TypeDef CreateStructMarker(ModuleDef module, RandomGenerator random, IMarkerService marker, TypeDef iface, MethodDef touchMethod) {
-                var type = new TypeDefUser(
+            Tuple<TypeDef, TypeDef> CreateMarkerPair(ModuleDef module, RandomGenerator random, IMarkerService marker, TypeDef iface, MethodDef touchMethod) {
+                var structType = new TypeDefUser(
                     MetadataProtectionUtils.UniqueTypeName(module, random),
                     module.CorLibTypes.GetTypeRef("System", "ValueType"));
-                type.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed |
+                structType.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed |
                     TypeAttributes.SequentialLayout | TypeAttributes.AnsiClass | TypeAttributes.BeforeFieldInit;
-                module.Types.Add(type);
-                marker.Mark(type, Parent);
+                module.Types.Add(structType);
+                marker.Mark(structType, Parent);
 
-                type.Interfaces.Add(new InterfaceImplUser(iface));
+                var classType = new TypeDefUser(
+                    MetadataProtectionUtils.UniqueTypeName(module, random),
+                    module.CorLibTypes.GetTypeRef("System", "Object"));
+                classType.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed |
+                    TypeAttributes.Class | TypeAttributes.AnsiClass |
+                    TypeAttributes.AutoLayout | TypeAttributes.BeforeFieldInit;
+                module.Types.Add(classType);
+                marker.Mark(classType, Parent);
+
+                structType.Interfaces.Add(new InterfaceImplUser(new TypeSpecUser(
+                    new GenericInstSig(new ClassSig(iface), new ClassSig(classType)))));
+                classType.Interfaces.Add(new InterfaceImplUser(new TypeSpecUser(
+                    new GenericInstSig(new ClassSig(iface), new ValueTypeSig(structType)))));
+
+                AddMarkerTouchMethod(module, structType, touchMethod, marker);
+                AddMarkerTouchMethod(module, classType, touchMethod, marker);
+                return new Tuple<TypeDef, TypeDef>(structType, classType);
+            }
+
+            void AddMarkerTouchMethod(ModuleDef module, TypeDef type, MethodDef touchMethod, IMarkerService marker) {
                 var touch = new MethodDefUser(
                     touchMethod.Name,
                     MethodSig.CreateInstance(module.CorLibTypes.Void),
@@ -175,19 +198,6 @@ namespace Confuser.Protections {
                 touch.Body = body;
                 type.Methods.Add(touch);
                 marker.Mark(touch, Parent);
-                return type;
-            }
-
-            TypeDef CreateClassMarker(ModuleDef module, RandomGenerator random, IMarkerService marker) {
-                var type = new TypeDefUser(
-                    MetadataProtectionUtils.UniqueTypeName(module, random),
-                    module.CorLibTypes.GetTypeRef("System", "Object"));
-                type.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed |
-                    TypeAttributes.Class | TypeAttributes.AnsiClass |
-                    TypeAttributes.AutoLayout | TypeAttributes.BeforeFieldInit;
-                module.Types.Add(type);
-                marker.Mark(type, Parent);
-                return type;
             }
 
             MethodDef CreateProxy(ModuleDef module, MethodDef target, RandomGenerator random, IMarkerService marker, MethodDef touchMethod, TypeDef phantomInterface) {
@@ -208,10 +218,13 @@ namespace Confuser.Protections {
 
                 var valueParam = new GenericParamUser(0, GenericParamAttributes.NotNullableValueTypeConstraint | GenericParamAttributes.DefaultConstructorConstraint, MetadataProtectionUtils.RandomName(random, 2, 4));
                 valueParam.GenericParamConstraints.Add(new GenericParamConstraintUser(module.CorLibTypes.GetTypeRef("System", "ValueType")));
-                valueParam.GenericParamConstraints.Add(new GenericParamConstraintUser(phantomInterface));
+                valueParam.GenericParamConstraints.Add(new GenericParamConstraintUser(new TypeSpecUser(
+                    new GenericInstSig(new ClassSig(phantomInterface), new GenericMVar(1)))));
                 proxy.GenericParameters.Add(valueParam);
 
                 var refParam = new GenericParamUser(1, GenericParamAttributes.ReferenceTypeConstraint, MetadataProtectionUtils.RandomName(random, 2, 4));
+                refParam.GenericParamConstraints.Add(new GenericParamConstraintUser(new TypeSpecUser(
+                    new GenericInstSig(new ClassSig(phantomInterface), new GenericMVar(0)))));
                 proxy.GenericParameters.Add(refParam);
 
                 var body = new CilBody();
@@ -224,7 +237,8 @@ namespace Confuser.Protections {
                 body.Instructions.Add(Instruction.Create(OpCodes.Initobj, genericTypeSpec));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, local));
                 body.Instructions.Add(Instruction.Create(OpCodes.Constrained, genericTypeSpec));
-                body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, new MemberRefUser(module, touchMethod.Name, touchMethod.MethodSig.Clone(), phantomInterface)));
+                var phantomInst = new TypeSpecUser(new GenericInstSig(new ClassSig(phantomInterface), new GenericMVar(1)));
+                body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, new MemberRefUser(module, touchMethod.Name, touchMethod.MethodSig.Clone(), phantomInst)));
 
                 for (int i = 0; i < proxy.Parameters.Count; i++)
                     body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, proxy.Parameters[i]));

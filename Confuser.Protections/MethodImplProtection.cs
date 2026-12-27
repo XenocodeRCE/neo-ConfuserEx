@@ -49,20 +49,27 @@ namespace Confuser.Protections {
                 if (targets.Count == 0)
                     return;
 
-                var dispatchRefs = new Dictionary<MethodDef, MemberRef>();
+                int instantiations = MetadataProtectionUtils.GetIntParameter(context, parameters, "instantiations", 3);
+                if (instantiations < 1)
+                    instantiations = 1;
+                if (instantiations > 8)
+                    instantiations = 8;
+                bool useJmp = MetadataProtectionUtils.GetBoolParameter(context, parameters, "useJmp", true);
+
+                var dispatchRefs = new Dictionary<MethodDef, List<MemberRef>>();
                 foreach (var target in targets) {
-                    var memberRef = CreateInterfaceForTarget(module, target, random, marker);
-                    if (memberRef != null)
-                        dispatchRefs[target] = memberRef;
+                    var memberRefs = CreateInterfaceForTarget(module, target, random, marker, instantiations);
+                    if (memberRefs != null && memberRefs.Count > 0)
+                        dispatchRefs[target] = memberRefs;
                 }
 
                 if (dispatchRefs.Count == 0)
                     return;
 
-                RewriteCallSites(module, dispatchRefs);
+                RewriteCallSites(module, dispatchRefs, random);
 
                 foreach (var target in dispatchRefs.Keys) {
-                    CreateBodyMethod(module, target, dispatchRefs[target], random, marker);
+                    CreateBodyMethod(module, target, dispatchRefs[target], random, marker, useJmp);
                 }
             }
 
@@ -104,12 +111,12 @@ namespace Confuser.Protections {
                 return true;
             }
 
-            MemberRef CreateInterfaceForTarget(ModuleDef module, MethodDef target, RandomGenerator random, IMarkerService marker) {
+            List<MemberRef> CreateInterfaceForTarget(ModuleDef module, MethodDef target, RandomGenerator random, IMarkerService marker, int instantiations) {
                 var iface = new TypeDefUser(MetadataProtectionUtils.UniqueTypeName(module, random), (ITypeDefOrRef)null);
                 iface.Attributes = TypeAttributes.Interface | TypeAttributes.Abstract |
                     TypeAttributes.NotPublic | TypeAttributes.AutoLayout | TypeAttributes.AnsiClass |
                     TypeAttributes.BeforeFieldInit;
-                iface.GenericParameters.Add(new GenericParamUser(0, GenericParamAttributes.NoSpecialConstraint, "T"));
+                iface.GenericParameters.Add(new GenericParamUser(0, GenericParamAttributes.Covariant, "T"));
                 module.Types.Add(iface);
                 marker.Mark(iface, Parent);
 
@@ -123,18 +130,41 @@ namespace Confuser.Protections {
                 iface.Methods.Add(interfaceMethod);
                 marker.Mark(interfaceMethod, Parent);
 
-                var interfaceSpec = new TypeSpecUser(
-                    new GenericInstSig(new ClassSig(iface), module.CorLibTypes.Object));
-                var memberRef = new MemberRefUser(
-                    module,
-                    interfaceMethod.Name,
-                    interfaceMethod.MethodSig.Clone(),
-                    interfaceSpec);
-                target.DeclaringType.Interfaces.Add(new InterfaceImplUser(interfaceSpec));
-                return memberRef;
+                var corLib = module.CorLibTypes;
+                var candidates = new TypeSig[] {
+                    corLib.Object, corLib.String, corLib.Int32, corLib.Int64,
+                    corLib.Boolean, corLib.Char, corLib.Double, corLib.Single,
+                    corLib.Byte, corLib.SByte, corLib.Int16, corLib.UInt16,
+                    corLib.UInt32, corLib.UInt64, corLib.IntPtr, corLib.UIntPtr
+                };
+
+                var used = new HashSet<string>(StringComparer.Ordinal);
+                var refs = new List<MemberRef>();
+                for (int i = 0; i < instantiations; i++) {
+                    TypeSig argument = null;
+                    for (int attempt = 0; attempt < 32; attempt++) {
+                        var candidate = candidates[random.NextInt32(candidates.Length)];
+                        if (used.Add(candidate.FullName)) {
+                            argument = candidate;
+                            break;
+                        }
+                    }
+                    if (argument == null)
+                        break;
+
+                    var interfaceSpec = new TypeSpecUser(
+                        new GenericInstSig(new ClassSig(iface), argument));
+                    refs.Add(new MemberRefUser(
+                        module,
+                        interfaceMethod.Name,
+                        interfaceMethod.MethodSig.Clone(),
+                        interfaceSpec));
+                    target.DeclaringType.Interfaces.Add(new InterfaceImplUser(interfaceSpec));
+                }
+                return refs;
             }
 
-            void RewriteCallSites(ModuleDef module, IDictionary<MethodDef, MemberRef> dispatchRefs) {
+            void RewriteCallSites(ModuleDef module, IDictionary<MethodDef, List<MemberRef>> dispatchRefs, RandomGenerator random) {
                 foreach (var type in module.GetTypes()) {
                     foreach (var method in type.Methods) {
                         if (!method.HasBody)
@@ -145,17 +175,17 @@ namespace Confuser.Protections {
                             var target = instruction.Operand as MethodDef;
                             if (target == null)
                                 continue;
-                            MemberRef dispatchRef;
-                            if (!dispatchRefs.TryGetValue(target, out dispatchRef))
+                            List<MemberRef> dispatchRefList;
+                            if (!dispatchRefs.TryGetValue(target, out dispatchRefList))
                                 continue;
                             instruction.OpCode = OpCodes.Callvirt;
-                            instruction.Operand = dispatchRef;
+                            instruction.Operand = dispatchRefList[random.NextInt32(dispatchRefList.Count)];
                         }
                     }
                 }
             }
 
-            void CreateBodyMethod(ModuleDef module, MethodDef target, MemberRef interfaceRef, RandomGenerator random, IMarkerService marker) {
+            void CreateBodyMethod(ModuleDef module, MethodDef target, List<MemberRef> interfaceRefs, RandomGenerator random, IMarkerService marker, bool useJmp) {
                 var bodyMethod = new MethodDefUser(
                     MetadataProtectionUtils.UniqueMethodName(target.DeclaringType, random),
                     target.MethodSig.Clone(),
@@ -166,12 +196,17 @@ namespace Confuser.Protections {
                 marker.Mark(bodyMethod, Parent);
 
                 var body = new CilBody();
-                for (int i = 0; i < bodyMethod.Parameters.Count; i++)
-                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, bodyMethod.Parameters[i]));
-                body.Instructions.Add(Instruction.Create(OpCodes.Call, target));
-                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                if (useJmp) {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Jmp, target));
+                } else {
+                    for (int i = 0; i < bodyMethod.Parameters.Count; i++)
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, bodyMethod.Parameters[i]));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Call, target));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                }
                 bodyMethod.Body = body;
-                bodyMethod.Overrides.Add(new MethodOverride(bodyMethod, interfaceRef));
+                foreach (var interfaceRef in interfaceRefs)
+                    bodyMethod.Overrides.Add(new MethodOverride(bodyMethod, interfaceRef));
             }
         }
     }

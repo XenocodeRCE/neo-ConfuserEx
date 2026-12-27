@@ -84,7 +84,29 @@ namespace Confuser.Protections {
         }
 
         public static string GetTypeName(TypeSig sig) {
-            return sig == null ? string.Empty : sig.FullName;
+            if (sig == null)
+                return string.Empty;
+            var modifier = sig as ModifierSig;
+            if (modifier != null) {
+                return (modifier.IsRequiredModifier ? "modreq(" : "modopt(") +
+                    modifier.Modifier.FullName + ")" + GetTypeName(modifier.Next);
+            }
+            var byRef = sig as ByRefSig;
+            if (byRef != null)
+                return "&" + GetTypeName(byRef.Next);
+            var pointer = sig as PtrSig;
+            if (pointer != null)
+                return "*" + GetTypeName(pointer.Next);
+            var szArray = sig as SZArraySig;
+            if (szArray != null)
+                return GetTypeName(szArray.Next) + "[]";
+            var array = sig as ArraySig;
+            if (array != null)
+                return GetTypeName(array.Next) + "[" + array.Rank + "]";
+            var pinned = sig as PinnedSig;
+            if (pinned != null)
+                return GetTypeName(pinned.Next);
+            return sig.FullName;
         }
 
         public static bool IsVoid(TypeSig sig) {

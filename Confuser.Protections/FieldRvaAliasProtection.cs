@@ -152,24 +152,50 @@ namespace Confuser.Protections {
                 marker.Mark(view, Parent);
 
                 var usedNames = new HashSet<string>(StringComparer.Ordinal);
+                var usedSlots = new HashSet<string>(StringComparer.Ordinal);
                 for (int i = 0; i < count; i++) {
-                    string fieldName;
-                    do {
-                        fieldName = MetadataProtectionUtils.RandomName(random, 1, 3);
-                    } while (!usedNames.Add(fieldName));
-
-                    var field = new FieldDefUser(
-                        fieldName,
-                        new FieldSig(fieldType),
-                        FieldAttributes.Public);
-                    field.FieldOffset = (uint)(i * fieldSize);
-                    view.Fields.Add(field);
-                    marker.Mark(field, Parent);
+                    var field = AddViewField(module, view, random, usedNames, usedSlots,
+                        fieldType, (uint)(i * fieldSize), marker);
                     if (firstField == null)
                         firstField = field;
                 }
 
+                if (size >= 4 && fieldType.ElementType != ElementType.I4)
+                    AddViewField(module, view, random, usedNames, usedSlots,
+                        module.CorLibTypes.Int32, 0, marker);
+                if (size >= 8 && fieldType.ElementType != ElementType.I8)
+                    AddViewField(module, view, random, usedNames, usedSlots,
+                        module.CorLibTypes.Int64, 0, marker);
+                if (size >= 8 && fieldType.ElementType != ElementType.R8)
+                    AddViewField(module, view, random, usedNames, usedSlots,
+                        module.CorLibTypes.Double, 0, marker);
+                if (fieldSize != 1)
+                    AddViewField(module, view, random, usedNames, usedSlots,
+                        module.CorLibTypes.Byte, 0, marker);
+
                 return view;
+            }
+
+            FieldDef AddViewField(ModuleDef module, TypeDef view, RandomGenerator random,
+                ISet<string> usedNames, ISet<string> usedSlots, TypeSig fieldType, uint offset,
+                IMarkerService marker) {
+                string slot = fieldType.FullName + "@" + offset;
+                if (!usedSlots.Add(slot))
+                    return null;
+
+                string fieldName;
+                do {
+                    fieldName = MetadataProtectionUtils.RandomName(random, 1, 3);
+                } while (!usedNames.Add(fieldName));
+
+                var field = new FieldDefUser(
+                    fieldName,
+                    new FieldSig(fieldType),
+                    FieldAttributes.Public);
+                field.FieldOffset = offset;
+                view.Fields.Add(field);
+                marker.Mark(field, Parent);
+                return field;
             }
         }
     }

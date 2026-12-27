@@ -32,8 +32,63 @@ namespace Confuser.Protections.TypeScramble {
 
         protected override void Execute(ConfuserContext context, ProtectionParameters parameters) {
 
+            ExtractEntryPoints(context, parameters);
             CreateGenericsForTypes(context, parameters);
             CreateGenericsForMethods(context, parameters);
+        }
+
+        private void ExtractEntryPoints(ConfuserContext context, ProtectionParameters parameters) {
+            foreach (var module in context.Modules) {
+                var entryPoint = module.EntryPoint;
+                if (entryPoint == null || !entryPoint.HasBody || !parameters.Targets.Contains(entryPoint))
+                    continue;
+                if (entryPoint.HasGenericParameters || entryPoint.DeclaringType == null ||
+                    entryPoint.DeclaringType.IsNested || entryPoint.DeclaringType.HasGenericParameters)
+                    continue;
+                if (!parameters.GetParameter<bool>(context, entryPoint, "entryPointTrampoline", true))
+                    continue;
+
+                var marker = context.Registry.GetService<IMarkerService>();
+                var random = context.Registry.GetService<IRandomService>()
+                    .GetRandomGenerator("TypeScrambler:entry:" + module.Mvid);
+
+                var wrapperType = new TypeDefUser(
+                    MetadataProtectionUtils.UniqueTypeName(module, random),
+                    module.CorLibTypes.GetTypeRef("System", "Object"));
+                wrapperType.Attributes = TypeAttributes.NotPublic | TypeAttributes.Abstract |
+                    TypeAttributes.Sealed | TypeAttributes.AnsiClass | TypeAttributes.AutoLayout |
+                    TypeAttributes.BeforeFieldInit;
+                module.Types.Add(wrapperType);
+                marker.Mark(wrapperType, Parent);
+
+                var wrapperMethod = new MethodDefUser(
+                    MetadataProtectionUtils.RandomName(random, 3, 7),
+                    entryPoint.MethodSig.Clone(),
+                    entryPoint.ImplAttributes,
+                    MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig);
+                wrapperType.Methods.Add(wrapperMethod);
+                marker.Mark(wrapperMethod, Parent);
+
+                foreach (var attribute in entryPoint.CustomAttributes.ToList()) {
+                    entryPoint.CustomAttributes.Remove(attribute);
+                    wrapperMethod.CustomAttributes.Add(attribute);
+                }
+
+                var access = entryPoint.Attributes & MethodAttributes.MemberAccessMask;
+                if (access != MethodAttributes.Public && access != MethodAttributes.Assembly) {
+                    entryPoint.Attributes = (entryPoint.Attributes & ~MethodAttributes.MemberAccessMask) |
+                        MethodAttributes.Assembly;
+                }
+
+                var body = new CilBody();
+                for (int i = 0; i < entryPoint.MethodSig.Params.Count; i++)
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, wrapperMethod.Parameters[i]));
+                body.Instructions.Add(Instruction.Create(OpCodes.Call, entryPoint));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                wrapperMethod.Body = body;
+
+                module.EntryPoint = wrapperMethod;
+            }
         }
 
 
@@ -72,11 +127,13 @@ namespace Confuser.Protections.TypeScramble {
             foreach (var scanned in FilterAcyclic(candidates)) {
                 service.AddScannedItem(scanned);
                 var settings = settingsByType[scanned];
+                var random = GetRandom(context, scanned);
                 if (scanned.IsScrambled) {
                     if (settings.GenericNoise > 0)
                         AddNoiseGenerics(scanned, settings.GenericNoise);
                     if (settings.ShuffleGenerics)
-                        scanned.ShuffleGenerics(GetRandom(context, scanned));
+                        scanned.ShuffleGenerics(random);
+                    RandomizeGenericNames(scanned, random);
                 }
                 context.CheckCancellation();
             }
@@ -346,10 +403,25 @@ namespace Confuser.Protections.TypeScramble {
                 var settings = settingsByMethod[scanned];
                 if (!scanned.IsScrambled)
                     continue;
+                var random = GetRandom(context, scanned);
                 if (settings.GenericNoise > 0)
                     AddNoiseGenerics(scanned, settings.GenericNoise);
                 if (settings.ShuffleGenerics)
-                    scanned.ShuffleGenerics(GetRandom(context, scanned));
+                    scanned.ShuffleGenerics(random);
+                RandomizeGenericNames(scanned, random);
+            }
+        }
+
+        static void RandomizeGenericNames(ScannedItem item, RandomGenerator random) {
+            if (item == null || random == null)
+                return;
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var generic in item.Generics.Values) {
+                string name;
+                do {
+                    name = MetadataProtectionUtils.RandomName(random, 1, 4);
+                } while (!used.Add(name));
+                generic.Name = name;
             }
         }
 
@@ -419,13 +491,12 @@ namespace Confuser.Protections.TypeScramble {
                 return false;
             if (method.IsPinvokeImpl)
                 return false;
-            if (method.DeclaringType.FindMethods(method.Name).Take(2).Count() > 1)
-                return false;
             if (method.MethodSig != null) {
-                if (method.MethodSig.RetType.IsByRef || method.MethodSig.RetType.IsPointer)
+                if (method.MethodSig.RetType.IsPointer || method.MethodSig.RetType is FnPtrSig ||
+                    method.MethodSig.RetType is ModifierSig)
                     return false;
                 foreach (TypeSig param in method.MethodSig.Params) {
-                    if (param.IsByRef || param.IsPointer)
+                    if (param.IsPointer || param is FnPtrSig || param is ModifierSig)
                         return false;
                 }
             }
