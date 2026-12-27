@@ -26,12 +26,15 @@ Obfuscation Features
 * **Constant/resources** encryption
 * **Reference hiding** proxies
 * **Type scrambler** obfuscation (entry-point trampoline, fieldless types, BYREF/SZARRAY signatures)
-* **MethodImpl** interface dispatch weaving (generic instantiations, `jmp` slots)
+* **MethodImpl** interface dispatch weaving (generic instantiations, `jmp` slots, `modopt` proxy signatures)
 * **Return-type overload**, **custom-modifier** and member-kind **collision** metadata
 * **FieldRVA alias** ExplicitLayout overlapping capsules
-* **Generic phantom** constrained proxies (recursive generic constraints)
-* **Calli proxy** (`ldftn`/`calli` indirect calls)
-* **TypedRef** constant transport (`mkrefany`/`refanyval`)
+* **Generic phantom** constrained proxies (recursive generic constraints, generalized `modopt` signatures)
+* **Calli proxy** (`ldftn`/`ldvirtftn`/`calli` indirect calls)
+* **TypedRef** constant transport (`mkrefany`/`refanytype`/`refanyval`)
+* **EH region stitching** nested `try`/`filter`/`fault`/`finally`/`leave`
+* **Multi-dimensional tables** rank-2 constants and non-zero lower-bound dispatch arrays
+* **State capsules** (`initblk`/`stobj`/`cpblk`/`ldobj`/`sizeof` and truncation arithmetic)
 * Disable **decompilers**
 * **Embedding dependency**
 * **Compressing output**

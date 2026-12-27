@@ -217,26 +217,61 @@ function Get-BinaryMetrics {
         $instructionCount = 0
         $localCount = 0
         $ehCount = 0
+        $filterHandlers = 0
+        $faultHandlers = 0
+        $finallyHandlers = 0
+        $catchHandlers = 0
         $ldstrCount = 0
         $ldstrChars = 0
         $calliCount = 0
         $typedRefCount = 0
+        $mkrefanyCount = 0
+        $refanytypeCount = 0
+        $refanyvalCount = 0
         $constrainedCount = 0
         $jmpCount = 0
         $ldftnCount = 0
+        $ldvirtftnCount = 0
         $cpblkCount = 0
         $initblkCount = 0
+        $ldobjCount = 0
+        $stobjCount = 0
+        $sizeofCount = 0
+        $modOptCount = 0
+        $multiDimArrayFields = 0
 
         foreach ($type in $module.GetTypes()) {
             $typeCount++
+            foreach ($field in $type.Fields) {
+                $ft = $field.FieldType
+                if ($ft -is [dnlib.DotNet.ArraySig] -and $ft.Rank -gt 1) { $multiDimArrayFields++ }
+            }
             foreach ($method in $type.Methods) {
                 $methodCount++
+                if ($method.MethodSig) {
+                    $sigs = @($method.MethodSig.RetType) + @($method.MethodSig.Params)
+                    foreach ($sig in $sigs) {
+                        $cursor = $sig
+                        while ($cursor -is [dnlib.DotNet.ModifierSig]) {
+                            if (-not $cursor.IsRequiredModifier) { $modOptCount++ }
+                            $cursor = $cursor.Next
+                        }
+                    }
+                }
                 if (-not $method.HasBody -or $null -eq $method.Body) { continue }
                 $methodsWithBody++
                 $body = $method.Body
                 $instructionCount += $body.Instructions.Count
                 $localCount += $body.Variables.Count
                 $ehCount += $body.ExceptionHandlers.Count
+                foreach ($handler in $body.ExceptionHandlers) {
+                    switch ([string]$handler.HandlerType) {
+                        'Filter' { $filterHandlers++ }
+                        'Fault' { $faultHandlers++ }
+                        'Finally' { $finallyHandlers++ }
+                        'Catch' { $catchHandlers++ }
+                    }
+                }
                 foreach ($ins in $body.Instructions) {
                     switch ($ins.OpCode.Code) {
                         'Ldstr' {
@@ -247,14 +282,18 @@ function Get-BinaryMetrics {
                             }
                         }
                         'Calli' { $calliCount++ }
-                        'Mkrefany' { $typedRefCount++ }
-                        'Refanyval' { $typedRefCount++ }
-                        'Refanytype' { $typedRefCount++ }
+                        'Mkrefany' { $mkrefanyCount++; $typedRefCount++ }
+                        'Refanyval' { $refanyvalCount++; $typedRefCount++ }
+                        'Refanytype' { $refanytypeCount++; $typedRefCount++ }
                         'Constrained' { $constrainedCount++ }
                         'Jmp' { $jmpCount++ }
                         'Ldftn' { $ldftnCount++ }
+                        'Ldvirtftn' { $ldvirtftnCount++ }
                         'Cpblk' { $cpblkCount++ }
                         'Initblk' { $initblkCount++ }
+                        'Ldobj' { $ldobjCount++ }
+                        'Stobj' { $stobjCount++ }
+                        'Sizeof' { $sizeofCount++ }
                     }
                 }
             }
@@ -276,15 +315,28 @@ function Get-BinaryMetrics {
             Instructions = $instructionCount
             Locals = $localCount
             ExceptionHandlers = $ehCount
+            FilterHandlers = $filterHandlers
+            FaultHandlers = $faultHandlers
+            FinallyHandlers = $finallyHandlers
+            CatchHandlers = $catchHandlers
             Ldstr = $ldstrCount
             LdstrChars = $ldstrChars
             Calli = $calliCount
             TypedRef = $typedRefCount
+            Mkrefany = $mkrefanyCount
+            Refanytype = $refanytypeCount
+            Refanyval = $refanyvalCount
             Constrained = $constrainedCount
             Jmp = $jmpCount
             Ldftn = $ldftnCount
+            Ldvirtftn = $ldvirtftnCount
             Cpblk = $cpblkCount
             Initblk = $initblkCount
+            Ldobj = $ldobjCount
+            Stobj = $stobjCount
+            Sizeof = $sizeofCount
+            ModOpt = $modOptCount
+            MultiDimArrayFields = $multiDimArrayFields
             ProgramType = $programName
             ProgramToken = $programToken
         }

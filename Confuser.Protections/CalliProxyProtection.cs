@@ -12,7 +12,7 @@ namespace Confuser.Protections {
         public const string _FullId = "BahNahNah.CalliProxy";
 
         public override string Name => "Calli Indirect Call Proxy";
-        public override string Description => "Rewrites direct calls into ldftn + calli indirect calls.";
+        public override string Description => "Rewrites direct calls into ldftn/ldvirtftn + calli indirect calls.";
         public override string Id => _Id;
         public override string FullId => _FullId;
         public override ProtectionPreset Preset => ProtectionPreset.None;
@@ -35,6 +35,7 @@ namespace Confuser.Protections {
                 if (maxCalls <= 0)
                     return;
                 bool includeInstance = MetadataProtectionUtils.GetBoolParameter(context, parameters, "includeInstance", true);
+                bool includeVirtual = MetadataProtectionUtils.GetBoolParameter(context, parameters, "includeVirtual", true);
 
                 var signatures = new Dictionary<MethodDef, MethodSig>();
                 int rewritten = 0;
@@ -46,9 +47,12 @@ namespace Confuser.Protections {
 
                     var body = method.Body;
                     var protectedInstructions = CollectProtectedInstructions(body);
+                    var virtualLocals = new Dictionary<MethodDef, Tuple<Local, Local[]>>();
                     for (int i = 0; i < body.Instructions.Count && rewritten < maxCalls; i++) {
                         var instruction = body.Instructions[i];
-                        if (instruction.OpCode.Code != Code.Call)
+                        bool isCall = instruction.OpCode.Code == Code.Call;
+                        bool isCallVirt = instruction.OpCode.Code == Code.Callvirt;
+                        if (!isCall && !isCallVirt)
                             continue;
                         if (i > 0 && body.Instructions[i - 1].OpCode.OpCodeType == OpCodeType.Prefix)
                             continue;
@@ -56,7 +60,9 @@ namespace Confuser.Protections {
                             continue;
 
                         var target = instruction.Operand as MethodDef;
-                        if (!CanProxyCall(target, method, includeInstance))
+                        if (isCall && !CanProxyCall(target, method, includeInstance))
+                            continue;
+                        if (isCallVirt && (!includeVirtual || !CanProxyVirtualCall(target, method)))
                             continue;
 
                         MethodSig callsite;
@@ -65,11 +71,45 @@ namespace Confuser.Protections {
                             signatures[target] = callsite;
                         }
 
-                        var calli = Instruction.Create(OpCodes.Calli, callsite);
-                        body.Instructions[i] = calli;
-                        body.Instructions.Insert(i, Instruction.Create(OpCodes.Ldftn, target));
-                        i++;
-                        rewritten++;
+                        if (isCall) {
+                            var calli = Instruction.Create(OpCodes.Calli, callsite);
+                            body.Instructions[i] = calli;
+                            body.Instructions.Insert(i, Instruction.Create(OpCodes.Ldftn, target));
+                            i++;
+                            rewritten++;
+                        }
+                        else {
+                            Tuple<Local, Local[]> locals;
+                            if (!virtualLocals.TryGetValue(target, out locals)) {
+                                var objLocal = new Local(new ClassSig(target.DeclaringType));
+                                var argLocals = new Local[target.MethodSig.Params.Count];
+                                for (int p = 0; p < argLocals.Length; p++)
+                                    argLocals[p] = new Local(target.MethodSig.Params[p]);
+                                body.Variables.Add(objLocal);
+                                foreach (var argLocal in argLocals)
+                                    body.Variables.Add(argLocal);
+                                body.InitLocals = true;
+                                locals = Tuple.Create(objLocal, argLocals);
+                                virtualLocals[target] = locals;
+                            }
+
+                            var sequence = new List<Instruction>();
+                            for (int p = locals.Item2.Length - 1; p >= 0; p--)
+                                sequence.Add(Instruction.Create(OpCodes.Stloc, locals.Item2[p]));
+                            sequence.Add(Instruction.Create(OpCodes.Stloc, locals.Item1));
+                            sequence.Add(Instruction.Create(OpCodes.Ldloc, locals.Item1));
+                            foreach (var argLocal in locals.Item2)
+                                sequence.Add(Instruction.Create(OpCodes.Ldloc, argLocal));
+                            sequence.Add(Instruction.Create(OpCodes.Ldloc, locals.Item1));
+                            sequence.Add(Instruction.Create(OpCodes.Ldvirtftn, target));
+                            sequence.Add(Instruction.Create(OpCodes.Calli, callsite));
+
+                            body.Instructions[i] = sequence[0];
+                            for (int j = 1; j < sequence.Count; j++)
+                                body.Instructions.Insert(i + j, sequence[j]);
+                            i += sequence.Count - 1;
+                            rewritten++;
+                        }
                     }
                     context.CheckCancellation();
                 }
@@ -127,6 +167,43 @@ namespace Confuser.Protections {
                     return false;
                 foreach (var param in sig.Params) {
                     if (param.IsPointer || param is FnPtrSig)
+                        return false;
+                }
+                return true;
+            }
+
+            static bool CanProxyVirtualCall(MethodDef target, MethodDef caller) {
+                if (target == null || caller == null || target.Module != caller.Module)
+                    return false;
+                if (target.Module.EntryPoint == target)
+                    return false;
+                if (!target.IsVirtual || target.IsAbstract || target.IsPinvokeImpl || target.IsConstructor)
+                    return false;
+                if (target.IsStatic || target.IsSpecialName || target.HasGenericParameters || target.HasOverrides)
+                    return false;
+                if (target.DeclaringType == null || target.DeclaringType.HasGenericParameters)
+                    return false;
+                if (target.DeclaringType.IsInterface || target.DeclaringType.IsDelegate ||
+                    target.DeclaringType.IsValueType || target.DeclaringType.IsGlobalModuleType)
+                    return false;
+                if (MetadataProtectionUtils.IsCompilerGenerated(target.DeclaringType))
+                    return false;
+                if (!target.HasBody || !target.IsManaged)
+                    return false;
+
+                var sig = target.MethodSig;
+                if (sig == null)
+                    return false;
+                if ((sig.CallingConvention & CallingConvention.Mask) != CallingConvention.Default)
+                    return false;
+                if (sig.ParamsAfterSentinel != null && sig.ParamsAfterSentinel.Count > 0)
+                    return false;
+                if (sig.RetType != null && (sig.RetType.IsByRef || sig.RetType.IsPointer ||
+                    sig.RetType is FnPtrSig || sig.RetType.ElementType == ElementType.TypedByRef))
+                    return false;
+                foreach (var param in sig.Params) {
+                    if (param.IsByRef || param.IsPointer || param is FnPtrSig ||
+                        param.ElementType == ElementType.TypedByRef)
                         return false;
                 }
                 return true;

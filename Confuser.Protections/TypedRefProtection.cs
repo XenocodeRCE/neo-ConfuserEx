@@ -34,6 +34,7 @@ namespace Confuser.Protections {
                 int maxConstants = MetadataProtectionUtils.GetIntParameter(context, parameters, "maxConstants", 512);
                 if (maxConstants <= 0)
                     return;
+                bool useRefanyType = MetadataProtectionUtils.GetBoolParameter(context, parameters, "useRefanyType", true);
 
                 int rewritten = 0;
                 foreach (var method in parameters.Targets.OfType<MethodDef>().OrderBy(m => m.MDToken.Raw)) {
@@ -41,12 +42,12 @@ namespace Confuser.Protections {
                         break;
                     if (!method.HasBody || method.Body.Instructions.Count == 0)
                         continue;
-                    RewriteMethod(context, method, ref rewritten, maxConstants);
+                    RewriteMethod(context, method, ref rewritten, maxConstants, useRefanyType);
                     context.CheckCancellation();
                 }
             }
 
-            void RewriteMethod(ConfuserContext context, MethodDef method, ref int rewritten, int maxConstants) {
+            void RewriteMethod(ConfuserContext context, MethodDef method, ref int rewritten, int maxConstants, bool useRefanyType) {
                 var module = method.Module;
                 var body = method.Body;
                 var protectedInstructions = CollectProtectedInstructions(body);
@@ -70,24 +71,26 @@ namespace Confuser.Protections {
                     }
 
                     int value = instruction.GetLdcI4Value();
-                    var replacement = new[] {
+                    var replacement = new List<Instruction> {
                         Instruction.Create(OpCodes.Ldloca, local),
                         Instruction.Create(OpCodes.Ldc_I4, value),
-                        Instruction.Create(OpCodes.Stind_I4),
-                        Instruction.Create(OpCodes.Ldloca, local),
-                        Instruction.Create(OpCodes.Mkrefany, typeRef),
-                        Instruction.Create(OpCodes.Refanyval, typeRef),
-                        Instruction.Create(OpCodes.Ldind_I4)
+                        Instruction.Create(OpCodes.Stind_I4)
                     };
+                    if (useRefanyType) {
+                        replacement.Add(Instruction.Create(OpCodes.Ldloca, local));
+                        replacement.Add(Instruction.Create(OpCodes.Mkrefany, typeRef));
+                        replacement.Add(Instruction.Create(OpCodes.Refanytype));
+                        replacement.Add(Instruction.Create(OpCodes.Pop));
+                    }
+                    replacement.Add(Instruction.Create(OpCodes.Ldloca, local));
+                    replacement.Add(Instruction.Create(OpCodes.Mkrefany, typeRef));
+                    replacement.Add(Instruction.Create(OpCodes.Refanyval, typeRef));
+                    replacement.Add(Instruction.Create(OpCodes.Ldind_I4));
 
                     body.Instructions[i] = replacement[0];
-                    body.Instructions.Insert(i + 1, replacement[1]);
-                    body.Instructions.Insert(i + 2, replacement[2]);
-                    body.Instructions.Insert(i + 3, replacement[3]);
-                    body.Instructions.Insert(i + 4, replacement[4]);
-                    body.Instructions.Insert(i + 5, replacement[5]);
-                    body.Instructions.Insert(i + 6, replacement[6]);
-                    i += replacement.Length - 1;
+                    for (int j = 1; j < replacement.Count; j++)
+                        body.Instructions.Insert(i + j, replacement[j]);
+                    i += replacement.Count - 1;
                     rewritten++;
                 }
             }

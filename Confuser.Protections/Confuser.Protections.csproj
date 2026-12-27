@@ -120,12 +120,15 @@
     <Compile Include="Resources\REContext.cs" />
     <Compile Include="Resources\ResourceProtection.cs" />
     <Compile Include="CalliProxyProtection.cs" />
+    <Compile Include="EHRegionStitchingProtection.cs" />
     <Compile Include="FieldRvaAliasProtection.cs" />
+    <Compile Include="MultiDimTableProtection.cs" />
     <Compile Include="GenericPhantomProtection.cs" />
     <Compile Include="MemberCollisionProtection.cs" />
     <Compile Include="MetadataProtectionUtils.cs" />
     <Compile Include="MethodImplProtection.cs" />
     <Compile Include="ReturnTypeOverloadProtection.cs" />
+    <Compile Include="StateCapsuleProtection.cs" />
     <Compile Include="TypedRefProtection.cs" />
     <Compile Include="TypeScrambler\AnalyzePhase.cs" />
     <Compile Include="TypeScrambler\ScramblePhase.cs" />

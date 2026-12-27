@@ -75,6 +75,18 @@
         Description = 'TypedRef constant transport only'
         Protections = @(@{ id = 'typedref' })
     }
+    eh_stitch = @{
+        Description = 'EH region stitching only'
+        Protections = @(@{ id = 'eh stitch' })
+    }
+    array_tables = @{
+        Description = 'Multi-dimensional / lower-bound tables only'
+        Protections = @(@{ id = 'array tables' })
+    }
+    state_capsule = @{
+        Description = 'State capsule transport only'
+        Protections = @(@{ id = 'state capsule' })
+    }
     ideas = @{
         Description = 'Five ideas protections'
         Protections = @(
@@ -104,6 +116,21 @@
             @{ id = 'typescramble' }
         )
     }
+    new_stack = @{
+        Description = 'All metadata/generic/indirect/EH/table/capsule protections'
+        Protections = @(
+            @{ id = 'methodimpl' },
+            @{ id = 'returntype overload' },
+            @{ id = 'member collision' },
+            @{ id = 'rva alias' },
+            @{ id = 'generic phantom' },
+            @{ id = 'calli proxy' },
+            @{ id = 'typedref' },
+            @{ id = 'eh stitch' },
+            @{ id = 'array tables' },
+            @{ id = 'state capsule' }
+        )
+    }
     full = @{
         Description = 'Full protection stack'
         Protections = @(
@@ -124,7 +151,10 @@
             @{ id = 'rva alias' },
             @{ id = 'generic phantom' },
             @{ id = 'calli proxy' },
-            @{ id = 'typedref' }
+            @{ id = 'typedref' },
+            @{ id = 'eh stitch' },
+            @{ id = 'array tables' },
+            @{ id = 'state capsule' }
         )
     }
 }

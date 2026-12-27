@@ -152,7 +152,7 @@ namespace Confuser.Protections {
             }
 
             static TypeSig AddModifier(TypeSig sig, TypeDef modifierType) {
-                if (modifierType == null || sig == null || MetadataProtectionUtils.IsVoid(sig) || sig.IsByRef)
+                if (modifierType == null || sig == null || MetadataProtectionUtils.IsVoid(sig))
                     return sig;
                 return new CModOptSig(modifierType, sig);
             }
