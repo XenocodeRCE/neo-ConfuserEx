@@ -60,6 +60,13 @@ namespace Confuser.Protections {
             return method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly;
         }
 
+        public static bool IsTargeted(ConfuserContext context, ConfuserComponent parent, IDnlibDef target) {
+            if (context == null || parent == null || target == null)
+                return false;
+            var settings = ProtectionParameters.GetParameters(context, target);
+            return settings != null && settings.ContainsKey(parent);
+        }
+
         public static bool IsCompilerGenerated(IHasCustomAttribute member) {
             if (member == null)
                 return false;

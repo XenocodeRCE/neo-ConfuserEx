@@ -26,9 +26,11 @@ Obfuscation Features
 * **Constant/resources** encryption
 * **Reference hiding** proxies
 * **Type scrambler** obfuscation (entry-point trampoline, fieldless types, BYREF/SZARRAY signatures)
-* **One-way type erasure**: static classes merge into one synthetic root (fields/methods/nested compiler types, `typeof`/`ldtoken` rewiring, `.cctor` merge), while eligible reference classes become closed instantiations of a shared generic `Template<T0..Tn, TMarker>` with nested-array markers, factory constructors, public-ctor marker dispatch, generic method-handle fixes and rewritten signatures/MemberRefs/TypeSpecs
+* **One-way type erasure**: static classes merge into one synthetic root (fields/methods/nested compiler types, `typeof`/`ldtoken` rewiring, `.cctor` merge), while eligible reference classes become closed instantiations of a shared generic `Template<T0..Tn, TMarker>` (markers are `ArrayShape` lower-bound TypeSpecs), interface classes get interface-aware template closures with implicit/explicit dispatch, structs become closed `ValueTemplate<G0..Gn, TMarker>` value types, and nested types/containers are erased and reattached with rewritten signatures/MemberRefs/TypeSpecs/generic method handles
 * **MethodImpl** interface dispatch weaving (generic instantiations, `jmp` slots, `modopt`/`modreq` proxy signatures)
 * **Return-type overload**, **custom-modifier** and member-kind **collision** metadata
+* **Custom-modifier overloads** (`modopt`/`modreq` field and method shadows, proxy call rewiring)
+* **ECMA metadata traps** (warning-only duplicate `InterfaceImpl`/`MemberRef` rows, `MethodSemantics` `Other`/`Fire`, vararg `MemberRef` with `MethodDef` parent)
 * **FieldRVA alias** ExplicitLayout overlapping capsules
 * **Generic phantom** constrained proxies (recursive generic constraints, generalized `modopt`/`modreq` signatures)
 * **Calli proxy** (`ldftn`/`ldvirtftn`/`calli` indirect calls with `FnPtrSig` locals)

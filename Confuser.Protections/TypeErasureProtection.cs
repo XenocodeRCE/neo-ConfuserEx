@@ -42,7 +42,7 @@ namespace Confuser.Protections {
 
                 foreach (ModuleDef module in parameters.Targets.OfType<ModuleDef>()) {
                     var candidates = module.Types
-                        .Where(t => CanErase(t))
+                        .Where(t => CanErase(t) && MetadataProtectionUtils.IsTargeted(context, Parent, t))
                         .OrderBy(t => t.MDToken.Raw)
                         .Take(maxTypes)
                         .ToList();
@@ -97,8 +97,220 @@ namespace Confuser.Protections {
                         RewriteTypeOperands(module, targetSet, canonical);
                     }
 
-                    TemplateTypeErasure.Apply(module, random, marker, Parent);
+                    TemplateTypeErasure.Apply(module, random, marker, Parent,
+                        t => MetadataProtectionUtils.IsTargeted(context, Parent, t));
+                    EraseNestedContainers(context, module, random, marker, Parent);
                 }
+            }
+
+            static void EraseNestedContainers(ConfuserContext context, ModuleDef module, RandomGenerator random, IMarkerService marker, ConfuserComponent parent) {
+                foreach (var container in module.Types.Where(IsNestedContainer).OrderBy(t => t.MDToken.Raw).ToList()) {
+                    if (!MetadataProtectionUtils.IsTargeted(context, parent, container))
+                        continue;
+                    var nested = container.NestedTypes.ToList();
+                    if (nested.Count == 0 || IsTypeReferenced(module, container))
+                        continue;
+                    if (nested.Any(child => !MetadataProtectionUtils.IsTargeted(context, parent, child)))
+                        continue;
+                    foreach (var child in nested) {
+                        bool wasPublic = child.IsNestedPublic;
+                        child.DeclaringType = null;
+                        child.Attributes = (child.Attributes & ~TypeAttributes.VisibilityMask) |
+                            (wasPublic ? TypeAttributes.Public : TypeAttributes.NotPublic);
+                        child.Namespace = string.Empty;
+                        child.Name = MetadataProtectionUtils.UniqueTypeName(module, random);
+                        module.Types.Add(child);
+                        marker.Mark(child, parent);
+                    }
+                    module.Types.Remove(container);
+                }
+            }
+
+            static bool IsNestedContainer(TypeDef type) {
+                if (type == null || type.Module == null)
+                    return false;
+                if (type.IsNested || type.IsGlobalModuleType)
+                    return false;
+                if (type.IsInterface || type.IsEnum || type.IsValueType || type.IsDelegate)
+                    return false;
+                if (type.GenericParameters.Count != 0 || type.CustomAttributes.Count != 0)
+                    return false;
+                if (type.BaseType == null || type.BaseType.FullName != "System.Object")
+                    return false;
+                if (type.Interfaces.Count != 0 || type.Fields.Count != 0 || type.Properties.Count != 0 || type.Events.Count != 0)
+                    return false;
+                if (type.NestedTypes.Count == 0)
+                    return false;
+                foreach (var method in type.Methods) {
+                    if (!method.IsConstructor || method.Name != ".ctor" || method.IsStatic)
+                        return false;
+                    if (!method.IsIL || !method.IsManaged || !method.HasBody || method.Body == null)
+                        return false;
+                }
+                return true;
+            }
+
+            static bool IsTypeReferenced(ModuleDef module, TypeDef target) {
+                foreach (var type in module.GetTypes()) {
+                    if (type == target || type.DeclaringType == target)
+                        continue;
+                    if (SigReferences(type.BaseType, target))
+                        return true;
+                    foreach (var iface in type.Interfaces) {
+                        if (SigReferences(iface.Interface, target))
+                            return true;
+                    }
+                    foreach (var gp in type.GenericParameters) {
+                        foreach (var constraint in gp.GenericParamConstraints) {
+                            if (SigReferences(constraint.Constraint, target))
+                                return true;
+                        }
+                    }
+                    foreach (var field in type.Fields) {
+                        if (SigReferences(field.FieldType, target))
+                            return true;
+                    }
+                    foreach (var method in type.Methods) {
+                        if (MethodSigReferences(method.MethodSig, target))
+                            return true;
+                        foreach (var gp in method.GenericParameters) {
+                            foreach (var constraint in gp.GenericParamConstraints) {
+                                if (SigReferences(constraint.Constraint, target))
+                                    return true;
+                            }
+                        }
+                        for (int i = 0; i < method.Overrides.Count; i++) {
+                            var declaration = method.Overrides[i].MethodDeclaration;
+                            if (declaration != null && SigReferences(declaration.DeclaringType, target))
+                                return true;
+                        }
+                        if (!method.HasBody || method.Body == null)
+                            continue;
+                        foreach (var local in method.Body.Variables) {
+                            if (SigReferences(local.Type, target))
+                                return true;
+                        }
+                        foreach (var handler in method.Body.ExceptionHandlers) {
+                            if (handler.CatchType != null && SigReferences(handler.CatchType, target))
+                                return true;
+                        }
+                        foreach (var instruction in method.Body.Instructions) {
+                            var operand = instruction.Operand;
+                            var typeDef = operand as TypeDef;
+                            if (typeDef == target)
+                                return true;
+                            var typeRef = operand as TypeRef;
+                            if (typeRef != null && typeRef.FullName == target.FullName)
+                                return true;
+                            var typeSpec = operand as TypeSpec;
+                            if (typeSpec != null && SigReferences(typeSpec.TypeSig, target))
+                                return true;
+                            var memberRef = operand as MemberRef;
+                            if (memberRef != null) {
+                                if (SigReferences(memberRef.DeclaringType, target) || MethodSigReferences(memberRef.MethodSig, target))
+                                    return true;
+                            }
+                            var methodSpec = operand as MethodSpec;
+                            if (methodSpec != null) {
+                                if (SigReferences(methodSpec.Method.DeclaringType, target))
+                                    return true;
+                                var inst = methodSpec.GenericInstMethodSig;
+                                if (inst != null) {
+                                    foreach (var arg in inst.GenericArguments) {
+                                        if (SigReferences(arg, target))
+                                            return true;
+                                    }
+                                }
+                            }
+                            var fieldDef = operand as FieldDef;
+                            if (fieldDef != null && fieldDef.DeclaringType == target)
+                                return true;
+                            var methodDef = operand as MethodDef;
+                            if (methodDef != null && methodDef.DeclaringType == target)
+                                return true;
+                        }
+                    }
+                    foreach (var property in type.Properties) {
+                        if (property.PropertySig != null && SigReferences(property.PropertySig.RetType, target))
+                            return true;
+                    }
+                    foreach (var evt in type.Events) {
+                        if (SigReferences(evt.EventType, target))
+                            return true;
+                    }
+                }
+                return false;
+            }
+
+            static bool SigReferences(ITypeDefOrRef tdr, TypeDef target) {
+                if (tdr == null)
+                    return false;
+                var typeDef = tdr as TypeDef;
+                if (typeDef != null)
+                    return typeDef == target;
+                var typeRef = tdr as TypeRef;
+                if (typeRef != null && typeRef.FullName == target.FullName)
+                    return true;
+                var typeSpec = tdr as TypeSpec;
+                if (typeSpec != null)
+                    return SigReferences(typeSpec.TypeSig, target);
+                return false;
+            }
+
+            static bool MethodSigReferences(MethodSig sig, TypeDef target) {
+                if (sig == null)
+                    return false;
+                if (SigReferences(sig.RetType, target))
+                    return true;
+                foreach (var param in sig.Params) {
+                    if (SigReferences(param, target))
+                        return true;
+                }
+                if (sig.ParamsAfterSentinel != null) {
+                    foreach (var param in sig.ParamsAfterSentinel) {
+                        if (SigReferences(param, target))
+                            return true;
+                    }
+                }
+                return false;
+            }
+
+            static bool SigReferences(TypeSig sig, TypeDef target) {
+                if (sig == null)
+                    return false;
+                var genericInst = sig as GenericInstSig;
+                if (genericInst != null) {
+                    if (SigReferences(genericInst.GenericType, target))
+                        return true;
+                    foreach (var arg in genericInst.GenericArguments) {
+                        if (SigReferences(arg, target))
+                            return true;
+                    }
+                    return false;
+                }
+                var tdr = sig as TypeDefOrRefSig;
+                if (tdr != null) {
+                    if (tdr.TypeDef == target)
+                        return true;
+                    if (tdr.TypeRef != null && tdr.TypeRef.FullName == target.FullName)
+                        return true;
+                    if (tdr.TypeSpec != null)
+                        return SigReferences(tdr.TypeSpec.TypeSig, target);
+                    return false;
+                }
+                var fnPtr = sig as FnPtrSig;
+                if (fnPtr != null)
+                    return MethodSigReferences(fnPtr.Signature as MethodSig, target);
+                var modifier = sig as ModifierSig;
+                if (modifier != null)
+                    return SigReferences(modifier.Modifier, target) || SigReferences(modifier.Next, target);
+                var array = sig as ArraySigBase;
+                if (array != null)
+                    return SigReferences(array.Next, target);
+                var nonLeaf = sig as NonLeafSig;
+                if (nonLeaf != null)
+                    return SigReferences(nonLeaf.Next, target);
+                return false;
             }
 
             static bool CanErase(TypeDef type) {

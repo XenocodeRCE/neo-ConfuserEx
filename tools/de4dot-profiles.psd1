@@ -91,6 +91,20 @@
         Description = 'de4dot Unicode generic-interface trap only'
         Protections = @(@{ id = 'de4dot trap' })
     }
+    modifier_overloads = @{
+        Description = 'Custom-modifier method/field overloads only'
+        Protections = @(@{ id = 'modifier overloads' })
+    }
+    ecma_traps = @{
+        Description = 'ECMA warning-only metadata traps only'
+        Protections = @(@{ id = 'ecma metadata traps' })
+    }
+    modreq_overloads = @{
+        Description = 'Custom-modifier overloads with modreq'
+        Protections = @(
+            @{ id = 'modifier overloads'; args = @{ useRequiredModifiers = 'true' } }
+        )
+    }
     type_erasure = @{
         Description = 'One-way static + template instance type erasure only'
         Protections = @(@{ id = 'type erasure' })
@@ -165,7 +179,9 @@
             @{ id = 'typedref' },
             @{ id = 'eh stitch' },
             @{ id = 'array tables' },
-            @{ id = 'state capsule' }
+            @{ id = 'state capsule' },
+            @{ id = 'modifier overloads' },
+            @{ id = 'ecma metadata traps' }
         )
     }
     rename_eh_stitch = @{
@@ -231,7 +247,9 @@
             @{ id = 'typedref' },
             @{ id = 'eh stitch' },
             @{ id = 'array tables' },
-            @{ id = 'state capsule' }
+            @{ id = 'state capsule' },
+            @{ id = 'modifier overloads' },
+            @{ id = 'ecma metadata traps' }
         )
     }
     full = @{
@@ -259,6 +277,8 @@
             @{ id = 'eh stitch' },
             @{ id = 'array tables' },
             @{ id = 'state capsule' },
+            @{ id = 'modifier overloads' },
+            @{ id = 'ecma metadata traps' },
             @{ id = 'de4dot trap' }
         )
     }

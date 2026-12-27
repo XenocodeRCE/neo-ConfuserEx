@@ -34,6 +34,8 @@ namespace Confuser.Protections {
             public IMarkerService Marker;
             public ConfuserComponent Parent;
             public TypeDef Template;
+            public TypeDef TemplateSource;
+            public bool IsValueTemplate;
             public int FieldCount;
             public int MarkerIndex => FieldCount;
             public GenericInstSig SelfTypeSig;
@@ -47,6 +49,9 @@ namespace Confuser.Protections {
             public readonly Dictionary<PropertyDef, TypeDef> PropertySource = new Dictionary<PropertyDef, TypeDef>();
             public readonly Dictionary<EventDef, TypeDef> EventSource = new Dictionary<EventDef, TypeDef>();
             public readonly Dictionary<TypeDef, int> MarkerDepth = new Dictionary<TypeDef, int>();
+            public readonly Dictionary<TypeDef, TypeSig> MarkerSigs = new Dictionary<TypeDef, TypeSig>();
+            public readonly Dictionary<TypeDef, TypeSpecUser> MarkerSpecs = new Dictionary<TypeDef, TypeSpecUser>();
+            public TypeSpecUser GenericMarkerSpec;
             public List<FieldDef> TemplateFields;
             public MethodDef PublicCtor;
             public MethodDef SkipCtor;
@@ -59,16 +64,35 @@ namespace Confuser.Protections {
             }
         }
 
-        public static void Apply(ModuleDef module, RandomGenerator random, IMarkerService marker, ConfuserComponent parent) {
+        public static void Apply(ModuleDef module, RandomGenerator random, IMarkerService marker, ConfuserComponent parent, Func<TypeDef, bool> isTargeted = null) {
             if (module == null)
                 return;
 
-            var candidates = module.Types.Where(CanErase).ToList();
-            if (candidates.Count == 0)
+            var directMemberRefParents = FindDirectMemberRefParents(module);
+            var all = module.GetTypes()
+                .Where(t => CanErase(t) && !directMemberRefParents.Contains(t) && (isTargeted == null || isTargeted(t)))
+                .ToList();
+            if (all.Count == 0)
                 return;
 
-            var directMemberRefParents = FindDirectMemberRefParents(module);
-            candidates = candidates.Where(t => !directMemberRefParents.Contains(t)).ToList();
+            var plainClasses = all.Where(t => !t.IsValueType && t.Interfaces.Count == 0).ToList();
+            ApplyGroup(module, plainClasses, false, random, marker, parent);
+
+            foreach (var candidate in all.Where(t => !t.IsValueType && t.Interfaces.Count != 0).OrderBy(t => t.MDToken.Raw).ToList()) {
+                if (candidate.Module == null)
+                    continue;
+                ApplyGroup(module, new List<TypeDef> { candidate }, false, random, marker, parent);
+            }
+
+            foreach (var candidate in all.Where(t => t.IsValueType).OrderBy(t => t.MDToken.Raw).ToList()) {
+                if (candidate.Module == null)
+                    continue;
+                ApplyGroup(module, new List<TypeDef> { candidate }, true, random, marker, parent);
+            }
+        }
+
+        static void ApplyGroup(ModuleDef module, List<TypeDef> initialCandidates, bool isValueTemplate, RandomGenerator random, IMarkerService marker, ConfuserComponent parent) {
+            var candidates = initialCandidates.Where(t => t.Module != null).ToList();
             if (candidates.Count == 0)
                 return;
 
@@ -94,15 +118,16 @@ namespace Confuser.Protections {
                 Random = random,
                 Marker = marker,
                 Parent = parent,
+                IsValueTemplate = isValueTemplate,
+                TemplateSource = candidates.Count == 1 ? candidates[0] : null,
                 FieldCount = candidates.Max(t => t.Fields.Count)
             };
-            if (ctx.FieldCount <= 0)
-                return;
 
             BuildTemplate(ctx);
             AssignMarkerDepths(ctx, candidates);
             BuildTemplateFields(ctx);
-            BuildTemplateConstructor(ctx);
+            if (!isValueTemplate)
+                BuildTemplateConstructor(ctx);
 
             foreach (var candidate in candidates) {
                 var concrete = GetConcreteSig(ctx, candidate);
@@ -110,41 +135,68 @@ namespace Confuser.Protections {
                 ctx.ConcreteSpec[candidate] = new TypeSpecUser(concrete);
             }
 
+            BuildTemplateInterfaces(ctx);
+
             foreach (var candidate in candidates)
                 MoveMembers(ctx, candidate);
 
             foreach (var candidate in candidates)
-                module.Types.Remove(candidate);
+                RemoveCandidate(module, candidate);
 
             MapAllSignatures(ctx);
-            BuildPublicCtorDispatch(ctx);
-            BuildFactoryBodies(ctx);
+            if (!isValueTemplate) {
+                BuildPublicCtorDispatch(ctx);
+                BuildFactoryBodies(ctx);
+            }
             RewriteOperands(ctx);
             FixGenericHandles(ctx);
+        }
+
+        static void RemoveCandidate(ModuleDef module, TypeDef candidate) {
+            if (candidate.DeclaringType != null)
+                candidate.DeclaringType = null;
+            else
+                module.Types.Remove(candidate);
         }
 
         static bool CanErase(TypeDef type) {
             if (type == null || type.Module == null)
                 return false;
-            if (type.IsNested || type.DeclaringType != null || type.IsGlobalModuleType)
+            if (type.IsGlobalModuleType)
                 return false;
-            if (type.IsInterface || type.IsEnum || type.IsValueType || type.IsDelegate)
+            if (type.IsInterface || type.IsEnum || type.IsDelegate)
                 return false;
-            if (type.IsAbstract)
+            if (type.IsAbstract && !type.IsValueType)
                 return false;
             if (type.GenericParameters.Count != 0)
                 return false;
-            if (type.BaseType == null || type.BaseType.FullName != "System.Object")
-                return false;
-            if (type.Interfaces.Count != 0 || type.CustomAttributes.Count != 0 || type.NestedTypes.Count != 0)
+            if (type.IsNested) {
+                if (type.DeclaringType == null || type.DeclaringType.GenericParameters.Count != 0)
+                    return false;
+                if (MetadataProtectionUtils.IsCompilerGenerated(type) || type.Name.StartsWith("<", StringComparison.Ordinal))
+                    return false;
+                if (!NestedHasSafeAccess(type))
+                    return false;
+            }
+            if (type.IsValueType) {
+                if (type.BaseType == null || type.BaseType.FullName != "System.ValueType")
+                    return false;
+            }
+            else {
+                if (type.BaseType == null || type.BaseType.FullName != "System.Object")
+                    return false;
+                if (HasDerivedType(type))
+                    return false;
+            }
+            if (type.CustomAttributes.Count != 0 || type.NestedTypes.Count != 0)
                 return false;
             if (type.FindStaticConstructor() != null)
                 return false;
             if (type.Fields.Any(f => f.IsStatic))
                 return false;
-            if (type.ClassLayout != null)
+            if (type.ClassLayout != null && !type.IsValueType)
                 return false;
-            if (HasDerivedType(type))
+            if ((type.Attributes & TypeAttributes.LayoutMask) == TypeAttributes.ExplicitLayout)
                 return false;
 
             foreach (var field in type.Fields) {
@@ -162,12 +214,37 @@ namespace Confuser.Protections {
                     return false;
                 if (!method.IsIL || !method.IsManaged)
                     return false;
-                if (method.IsVirtual || method.IsAbstract || method.IsPinvokeImpl || method.HasOverrides)
+                if (method.IsAbstract || method.IsPinvokeImpl)
+                    return false;
+                if (method.IsVirtual) {
+                    bool interfaceImpl = type.Interfaces.Count != 0 && (method.IsFinal || method.HasOverrides);
+                    bool valueTypeOverride = type.IsValueType && !method.IsNewSlot && !method.IsFinal;
+                    if (!interfaceImpl && !valueTypeOverride)
+                        return false;
+                }
+                if (method.HasOverrides && type.Interfaces.Count == 0)
                     return false;
                 if (method.IsConstructor && method.Name != ".ctor")
                     return false;
                 if (!method.HasBody || method.Body == null)
                     return false;
+            }
+            return true;
+        }
+
+        static bool NestedHasSafeAccess(TypeDef type) {
+            foreach (var method in type.Methods) {
+                if (!method.HasBody || method.Body == null)
+                    continue;
+                foreach (var instruction in method.Body.Instructions) {
+                    var field = instruction.Operand as FieldDef;
+                    if (field != null && field.DeclaringType != null && field.DeclaringType != type && field.IsPrivate)
+                        return false;
+                    var target = instruction.Operand as MethodDef;
+                    if (target != null && target.DeclaringType != null && target.DeclaringType != type &&
+                        (target.IsPrivate || target.IsFamilyAndAssembly))
+                        return false;
+                }
             }
             return true;
         }
@@ -262,28 +339,42 @@ namespace Confuser.Protections {
             int depth = 1;
             foreach (var candidate in candidates.OrderBy(t => t.MDToken.Raw)) {
                 ctx.MarkerDepth[candidate] = depth++;
+                var marker = new ArraySig(
+                    ctx.Module.CorLibTypes.Int32,
+                    1,
+                    new uint[0],
+                    new[] { depth - 1 });
+                ctx.MarkerSigs[candidate] = marker;
+                ctx.MarkerSpecs[candidate] = new TypeSpecUser(marker);
             }
         }
 
         static TypeSig MakeMarker(Context ctx, TypeDef type) {
-            TypeSig sig = ctx.Module.CorLibTypes.Int32;
-            int depth = ctx.MarkerDepth[type];
-            for (int i = 0; i < depth; i++)
-                sig = new SZArraySig(sig);
-            return sig;
+            return ctx.MarkerSigs[type];
         }
 
         static void BuildTemplate(Context ctx) {
             var module = ctx.Module;
             ctx.Template = new TypeDefUser(string.Empty, MetadataProtectionUtils.UniqueTypeName(module, ctx.Random));
-            ctx.Template.BaseType = module.CorLibTypes.GetTypeRef("System", "Object");
-            ctx.Template.Attributes =
-                TypeAttributes.NotPublic |
-                TypeAttributes.AutoLayout |
-                TypeAttributes.Class |
-                TypeAttributes.AnsiClass |
-                TypeAttributes.Sealed |
-                TypeAttributes.BeforeFieldInit;
+            if (ctx.IsValueTemplate) {
+                ctx.Template.BaseType = module.CorLibTypes.GetTypeRef("System", "ValueType");
+                ctx.Template.Attributes =
+                    TypeAttributes.NotPublic |
+                    TypeAttributes.SequentialLayout |
+                    TypeAttributes.AnsiClass |
+                    TypeAttributes.Sealed |
+                    TypeAttributes.BeforeFieldInit;
+            }
+            else {
+                ctx.Template.BaseType = module.CorLibTypes.GetTypeRef("System", "Object");
+                ctx.Template.Attributes =
+                    TypeAttributes.NotPublic |
+                    TypeAttributes.AutoLayout |
+                    TypeAttributes.Class |
+                    TypeAttributes.AnsiClass |
+                    TypeAttributes.Sealed |
+                    TypeAttributes.BeforeFieldInit;
+            }
             for (int i = 0; i <= ctx.FieldCount; i++) {
                 ctx.Template.GenericParameters.Add(new GenericParamUser(
                     (ushort)i,
@@ -296,8 +387,23 @@ namespace Confuser.Protections {
             var args = new List<TypeSig>();
             for (int i = 0; i <= ctx.FieldCount; i++)
                 args.Add(new GenericVar(i));
-            ctx.SelfTypeSig = new GenericInstSig(new ClassSig(ctx.Template), args);
+            var genericType = ctx.IsValueTemplate
+                ? (ClassOrValueTypeSig)new ValueTypeSig(ctx.Template)
+                : new ClassSig(ctx.Template);
+            ctx.SelfTypeSig = new GenericInstSig(genericType, args);
             ctx.SelfTypeSpec = new TypeSpecUser(ctx.SelfTypeSig);
+            ctx.GenericMarkerSpec = new TypeSpecUser(new GenericVar(ctx.MarkerIndex));
+        }
+
+        static void BuildTemplateInterfaces(Context ctx) {
+            if (ctx.TemplateSource == null)
+                return;
+            foreach (var iface in ctx.TemplateSource.Interfaces.ToList()) {
+                var mapped = MapTypeDefOrRef(ctx, iface.Interface, ctx.TemplateSource, ctx.SelfTypeSig);
+                if (ctx.Template.Interfaces.Any(existing => existing.Interface.FullName == mapped.FullName))
+                    continue;
+                ctx.Template.Interfaces.Add(new InterfaceImplUser(mapped));
+            }
         }
 
         static void BuildTemplateFields(Context ctx) {
@@ -363,7 +469,10 @@ namespace Confuser.Protections {
                     args.Add(ctx.Module.CorLibTypes.Object);
             }
             args.Add(MakeMarker(ctx, type));
-            var concrete = new GenericInstSig(new ClassSig(ctx.Template), args);
+            var concreteType = ctx.IsValueTemplate
+                ? (ClassOrValueTypeSig)new ValueTypeSig(ctx.Template)
+                : new ClassSig(ctx.Template);
+            var concrete = new GenericInstSig(concreteType, args);
             ctx.ConcreteSig[type] = concrete;
             return concrete;
         }
@@ -380,7 +489,7 @@ namespace Confuser.Protections {
             }
 
             foreach (var method in candidate.Methods.ToList()) {
-                if (method.IsConstructor) {
+                if (method.IsConstructor && !ctx.IsValueTemplate) {
                     var init = method;
                     init.Name = UniqueMethodName(ctx, ctx.Template);
                     init.Attributes = (init.Attributes & ~(MethodAttributes.SpecialName | MethodAttributes.RTSpecialName));
@@ -411,13 +520,17 @@ namespace Confuser.Protections {
                     RemoveBaseObjectCtorCall(ctx, init);
                 }
                 else {
-                    method.Name = UniqueMethodName(ctx, ctx.Template);
+                    bool preserveName = method.IsConstructor || method.IsVirtual || method.HasOverrides;
+                    if (!preserveName)
+                        method.Name = UniqueMethodName(ctx, ctx.Template);
                     method.DeclaringType = ctx.Template;
                     ctx.TemplateMethodSource[method] = candidate;
                     ctx.MethodMap[method] = new MethodSlot {
                         Source = candidate,
                         Method = method
                     };
+                    if (!method.IsConstructor)
+                        RemoveBaseObjectCtorCall(ctx, method);
                 }
             }
 
@@ -484,6 +597,11 @@ namespace Confuser.Protections {
                     foreach (var field in type.Fields)
                         field.FieldType = MapTypeSig(ctx, field.FieldType, null, null);
                 }
+                else {
+                    type.BaseType = MapTypeDefOrRef(ctx, type.BaseType, null, null);
+                    foreach (var iface in type.Interfaces)
+                        iface.Interface = MapTypeDefOrRef(ctx, iface.Interface, null, null);
+                }
 
                 foreach (var method in type.Methods) {
                     TypeDef source = isTemplate ? ctx.SourceOf(method) : null;
@@ -493,6 +611,25 @@ namespace Confuser.Protections {
                     foreach (var gp in method.GenericParameters) {
                         foreach (var constraint in gp.GenericParamConstraints)
                             constraint.Constraint = MapTypeDefOrRef(ctx, constraint.Constraint, source, self);
+                    }
+                    for (int overrideIndex = 0; overrideIndex < method.Overrides.Count; overrideIndex++) {
+                        var methodOverride = method.Overrides[overrideIndex];
+                        var declaration = methodOverride.MethodDeclaration;
+                        var declarationRef = declaration as MemberRef;
+                        if (declarationRef != null) {
+                            methodOverride.MethodDeclaration = MapMemberRef(ctx, declarationRef, source, self);
+                            method.Overrides[overrideIndex] = methodOverride;
+                        }
+                        else {
+                            var declarationDef = declaration as MethodDef;
+                            if (declarationDef != null) {
+                                MethodSlot slot;
+                                if (ctx.MethodMap.TryGetValue(declarationDef, out slot)) {
+                                    methodOverride.MethodDeclaration = MakeMemberRef(ctx, slot.Method, slot.Source, source);
+                                    method.Overrides[overrideIndex] = methodOverride;
+                                }
+                            }
+                        }
                     }
                     if (!method.HasBody || method.Body == null)
                         continue;
@@ -533,11 +670,6 @@ namespace Confuser.Protections {
             var runtimeTypeHandleRef = module.CorLibTypes.GetTypeRef("System", "RuntimeTypeHandle");
             var typeSig = new ClassSig(typeRef);
             var runtimeTypeHandleSig = new ValueTypeSig(runtimeTypeHandleRef);
-            var objectGetType = new MemberRefUser(
-                module,
-                "GetType",
-                MethodSig.CreateInstance(typeSig),
-                module.CorLibTypes.GetTypeRef("System", "Object"));
             var getTypeFromHandle = new MemberRefUser(
                 module,
                 "GetTypeFromHandle",
@@ -555,9 +687,9 @@ namespace Confuser.Protections {
                 var next = Instruction.Create(OpCodes.Nop);
                 var initRef = new MemberRefUser(module, slot.Init.Name, slot.Init.MethodSig, ctx.SelfTypeSpec);
                 var block = new List<Instruction> {
-                    Instruction.Create(OpCodes.Ldarg_0),
-                    Instruction.Create(OpCodes.Callvirt, objectGetType),
-                    Instruction.Create(OpCodes.Ldtoken, ctx.ConcreteSpec[slot.Source]),
+                    Instruction.Create(OpCodes.Ldtoken, ctx.GenericMarkerSpec),
+                    Instruction.Create(OpCodes.Call, getTypeFromHandle),
+                    Instruction.Create(OpCodes.Ldtoken, ctx.MarkerSpecs[slot.Source]),
                     Instruction.Create(OpCodes.Call, getTypeFromHandle),
                     Instruction.Create(OpCodes.Callvirt, typeEquals),
                     Instruction.Create(OpCodes.Brfalse, next),
@@ -706,6 +838,10 @@ namespace Confuser.Protections {
 
             var typeDef = operand as TypeDef;
             if (typeDef != null) {
+                if (source != null && typeDef == source) {
+                    instruction.Operand = ctx.SelfTypeSpec;
+                    return;
+                }
                 TypeSpecUser mapped;
                 if (ctx.ConcreteSpec.TryGetValue(typeDef, out mapped)) {
                     instruction.Operand = mapped;
@@ -715,9 +851,15 @@ namespace Confuser.Protections {
             var typeRef = operand as TypeRef;
             if (typeRef != null) {
                 var resolved = TryResolveTypeDef(typeRef);
-                if (resolved != null && ctx.ConcreteSpec.TryGetValue(resolved, out var mappedRef)) {
-                    instruction.Operand = mappedRef;
-                    return;
+                if (resolved != null) {
+                    if (source != null && resolved == source) {
+                        instruction.Operand = ctx.SelfTypeSpec;
+                        return;
+                    }
+                    if (ctx.ConcreteSpec.TryGetValue(resolved, out var mappedRef)) {
+                        instruction.Operand = mappedRef;
+                        return;
+                    }
                 }
             }
             var typeSpec = operand as TypeSpec;
@@ -759,7 +901,7 @@ namespace Confuser.Protections {
 
         static void RewriteMethodDefOperand(Context ctx, Instruction instruction, MethodDef methodDef, TypeDef source) {
             CtorSlot ctorSlot;
-            if (ctx.CtorMap.TryGetValue(methodDef, out ctorSlot)) {
+            if (!ctx.IsValueTemplate && ctx.CtorMap.TryGetValue(methodDef, out ctorSlot)) {
                 if (instruction.OpCode.Code == Code.Newobj) {
                     instruction.OpCode = OpCodes.Call;
                     instruction.Operand = MakeMemberRef(ctx, ctorSlot.Factory, ctorSlot.Source, source);
