@@ -2,11 +2,14 @@ Neo ConfuserEx
 --------
 
 
-Neo ConfuserEx is the successor of [ConfuserEx](https://yck1509.github.io/ConfuserEx/) project, an open source C# obfuscator which uses its own fork of [dnlib](https://github.com/0xd4d/dnlib/) for assembly manipulation. Neo ConfuserEx handles most of the dotnet app, supports all elligible .NET Frameworks and provide decent obfuscation on your file. If you have any questions or issues please let me know [there](https://github.com/XenocodeRCE/neo-ConfuserEx/issues). You can download latest official release [here](https://github.com/XenocodeRCE/neo-ConfuserEx/releases) and latest build [here](https://ci.appveyor.com/project/XenocodeRCE/neo-confuserex/build/artifacts).
+Neo ConfuserEx is the successor of [ConfuserEx](https://yck1509.github.io/ConfuserEx/) project, an open source C# obfuscator built on [dnlib 5.0.0](https://github.com/0xd4d/dnlib/) for assembly manipulation. Neo ConfuserEx handles most of the dotnet app, supports all eligible .NET targets (from .NET Framework 2.0 up to .NET 10) on Windows (x86/x64) and provides decent obfuscation on your file. If you have any questions or issues please let me know [there](https://github.com/XenocodeRCE/neo-ConfuserEx/issues). You can download latest official release [here](https://github.com/XenocodeRCE/neo-ConfuserEx/releases) and latest build [here](https://ci.appveyor.com/project/XenocodeRCE/neo-confuserex/build/artifacts).
 
 <p align="center">
   
 [![Build status](https://img.shields.io/appveyor/ci/gruntjs/grunt.svg)](https://ci.appveyor.com/project/XenocodeRCE/neo-confuserex/build/artifacts)
+![.NET Framework](https://img.shields.io/badge/.NET%20Framework-all%20versions-brightgreen.svg)
+![.NET Standard](https://img.shields.io/badge/.NET%20Standard-2.x-brightgreen.svg)
+![.NET Core / .NET](https://img.shields.io/badge/.NET%20Core%20%26%20.NET-3.1%20%7C%205--10-brightgreen.svg)
 
 </p>
 
@@ -17,19 +20,21 @@ Please have a look at our [WIKI](https://github.com/XenocodeRCE/neo-ConfuserEx/w
 
 Obfuscation Features
 --------
-* Supports .NET Framework 2.0/3.0/3.5/4.0/4.5 and up to 4.7.2
-* Symbol renaming (Support WPF/BAML)
-* Protection against **debuggers/profilers**
-* Protection against **memory dumping**
-* Protection against **tampering (method encryption)**
-* **Control flow** obfuscation
-* **Constant/resources** encryption
-* **Reference hiding** proxies
-* **Type scrambler** obfuscation
-* Disable **decompilers**
-* **Embedding dependency**
-* **Compressing output**
-* Extensible plugin API
+
+| Feature | Status |
+|---------|:------:|
+| Symbol renaming (Support WPF/BAML) | ✅ |
+| Protection against **debuggers/profilers** | ✅ |
+| Protection against **memory dumping** | ✅ |
+| Protection against **tampering (method encryption)** | ✅ |
+| **Control flow** obfuscation | ✅ |
+| **Constant/resources** encryption | ✅ |
+| **Reference hiding** proxies | ✅ |
+| **Type scrambler** obfuscation | ✅ |
+| Disable **decompilers** | ✅ |
+| **Embedding dependency** | ✅ |
+| **Compressing output** | ✅ |
+| Extensible plugin API | ✅ |
 
 
 Usage
@@ -39,7 +44,24 @@ Usage
 The project file is a ConfuserEx Project (*.crproj).
 The format of project file can be found in docs\ProjectFormat.md
 
-You can also run the GUI application, `ConfuserEx.exe`
+The CLI is available for both runtimes:
+
+* .NET Framework 4.x: `Release\bin\Confuser.CLI.exe`
+* .NET 10: `Release\bin\net10.0\Confuser.CLI.exe`
+
+For modern .NET inputs, pass the managed `.dll` (the `.exe` produced by the SDK is a native apphost).
+
+The legacy WPF GUI (`ConfuserEx.exe`) is excluded from the SDK build and has not been revamped yet; use the CLI for now.
+
+Known limitations
+--------
+
+- Windows x86/x64 only: ARM64, Linux, macOS and Mono are not supported.
+- The WPF GUI awaits its revamp and is not part of the `dotnet build` solution pipeline.
+
+Building
+--------
+See [BUILDING.md](BUILDING.md) for SDK build instructions, CI usage and the protection matrix test suite.
 
 Bug Report
 ----------

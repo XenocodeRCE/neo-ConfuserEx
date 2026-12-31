@@ -1,12 +1,11 @@
 param(
     [string]$Configuration = "Release",
-    [string]$RepoRoot = "D:\dev\confuser-lab\src\ConfuserEx",
-    [string]$KoiRoot = "D:\dev\confuser-lab\src\KoiVM",
+    [string]$RepoRoot = "",
+    [string]$KoiRoot = "..\KoiVM",
     [string]$ConfuserCli = "",
-    [string]$MsBuild = "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\amd64\MSBuild.exe",
-    [string]$TargetFrameworkRoot = "D:\dev\confuser-lab\tooling\reference-assemblies",
+    [string]$DotNet = "dotnet",
     [string]$SeedsFile = "",
-    [string]$ArtifactsRoot = "D:\dev\confuser-lab\artifacts\v1-matrix",
+    [string]$ArtifactsRoot = "",
     [string]$ProfilesDir = "",
     [string[]]$Samples = @("BasicFlow","ExceptionFlow","Constants","KoiVmSample"),
     [string[]]$Profiles = @("balanced","strong","critical"),
@@ -18,6 +17,8 @@ $ErrorActionPreference = "Continue"
 $global:ExitCode = 0
 
 # Resolve paths
+if ([string]::IsNullOrEmpty($RepoRoot)) { $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path }
+if (-not [System.IO.Path]::IsPathRooted($KoiRoot)) { $KoiRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $KoiRoot)) }
 if (-not $ConfuserCli) {
     $ConfuserCli = "$RepoRoot\Release\bin\Confuser.CLI.exe"
     if (-not (Test-Path $ConfuserCli)) {
@@ -26,6 +27,7 @@ if (-not $ConfuserCli) {
 }
 if (-not $ProfilesDir) { $ProfilesDir = "$RepoRoot\Build\Profiles" }
 if (-not $SeedsFile) { $SeedsFile = "$RepoRoot\Build\v1-seeds.json" }
+if (-not $ArtifactsRoot) { $ArtifactsRoot = "$RepoRoot\artifacts\v1-matrix" }
 
 # Load seeds
 $seeds = @()
@@ -57,12 +59,11 @@ Write-Host "  Timeout : ${TimeoutPerRun}s per combination"
 Write-Host "============================================
 "
 
-# Step 0: Build the full solution once
+# Step 0: Build the tool once
 Write-Host "=== Step 0: Build solution ==="
 Push-Location $RepoRoot
 try {
-    & $MsBuild ".\Confuser2.sln" /m /t:Build /p:Configuration=$Configuration `
-        "/p:TargetFrameworkRootPath=$TargetFrameworkRoot" /v:minimal
+    & $DotNet build ".\Confuser.CLI\Confuser.CLI.csproj" -c $Configuration -p:UseSharedCompilation=false -v:minimal --nologo
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Solution build failed"
         exit 1
@@ -123,8 +124,7 @@ foreach ($seed in $seeds) {
             } else {
                 Push-Location $RepoRoot
                 try {
-                    & $MsBuild $sampleProj /t:Build /p:Configuration=$Configuration `
-                        "/p:TargetFrameworkRootPath=$TargetFrameworkRoot" /v:q
+                    & $DotNet build $sampleProj -c $Configuration -p:UseSharedCompilation=false -v:q --nologo
                     if ($LASTEXITCODE -ne 0) {
                         $runEntry.errors += "Build failed (exit $LASTEXITCODE)"
                         $runEntry.status = "BuildFailed"

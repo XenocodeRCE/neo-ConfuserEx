@@ -69,10 +69,13 @@ namespace Confuser.Protections.Compress {
 				if (e.WriterEvent == ModuleWriterEvent.MDEndAddResources) {
 					var writer = (ModuleWriterBase)sender;
 					ctx.ManifestResources = new List<Tuple<uint, uint, string>>();
-					Dictionary<uint, byte[]> stringDict = writer.MetaData.StringsHeap.GetAllRawData().ToDictionary(pair => pair.Key, pair => pair.Value);
-					foreach (RawManifestResourceRow resource in writer.MetaData.TablesHeap.ManifestResourceTable)
+					Dictionary<uint, byte[]> stringDict = writer.Metadata.StringsHeap.GetAllRawData().ToDictionary(pair => pair.Key, pair => pair.Value);
+					var resTbl = writer.Metadata.TablesHeap.ManifestResourceTable;
+					for (uint rid = 1; rid <= (uint)resTbl.Rows; rid++) {
+						var resource = resTbl[rid];
 						ctx.ManifestResources.Add(Tuple.Create(resource.Offset, resource.Flags, Encoding.UTF8.GetString(stringDict[resource.Name])));
-					ctx.EntryPointToken = writer.MetaData.GetToken(ctx.EntryPoint).Raw;
+					}
+					ctx.EntryPointToken = writer.Metadata.GetToken(ctx.EntryPoint).Raw;
 				}
 			}
 		}

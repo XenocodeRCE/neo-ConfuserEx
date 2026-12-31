@@ -1,0 +1,6 @@
+<Project>
+  <Target Name="GenerateGlobalAssemblyInfo" BeforeTargets="BeforeCompile">
+    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)" Command="UpdateVersion.exe &quot;$(MSBuildThisFileDirectory)..&quot;" Timeout="60000" Condition="'$(OS)' == 'Windows_NT'" />
+    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)" Command="mono UpdateVersion.exe &quot;$(MSBuildThisFileDirectory)..&quot;" Timeout="60000" Condition="'$(OS)' != 'Windows_NT'" />
+  </Target>
+</Project>

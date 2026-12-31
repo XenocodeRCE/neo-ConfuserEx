@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using dnlib.DotNet;
 using dnlib.DotNet.Writer;
 
@@ -6,14 +6,17 @@ namespace Confuser.Core {
 	/// <summary>
 	///     The listener of module writer event.
 	/// </summary>
-	public class ModuleWriterListener : IModuleWriterListener {
-		/// <inheritdoc />
-		void IModuleWriterListener.OnWriterEvent(ModuleWriterBase writer, ModuleWriterEvent evt) {
+	public class ModuleWriterListener {
+		/// <summary>
+		///     Raises the module writer event.
+		/// </summary>
+		/// <param name="writer">The module writer.</param>
+		/// <param name="evt">The triggered writer event.</param>
+		public void Raise(ModuleWriterBase writer, ModuleWriterEvent evt) {
 			if (evt == ModuleWriterEvent.PESectionsCreated)
 				NativeEraser.Erase(writer as NativeModuleWriter, writer.Module as ModuleDefMD);
-			if (OnWriterEvent != null) {
+			if (OnWriterEvent != null)
 				OnWriterEvent(writer, new ModuleWriterListenerEventArgs(evt));
-			}
 		}
 
 		/// <summary>

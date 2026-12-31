@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using Confuser.Core;
 using Confuser.Core.Services;
@@ -8,6 +8,7 @@ using Confuser.DynCipher.Generation;
 using Confuser.Renamer;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
+using dnlib.DotNet.MD;
 using dnlib.DotNet.Writer;
 using MethodBody = dnlib.DotNet.Writer.MethodBody;
 
@@ -62,7 +63,7 @@ namespace Confuser.Protections.ControlFlow {
 				native = new MethodDefUser(ctx.Context.Registry.GetService<INameService>().RandomName(), MethodSig.CreateStatic(int32, int32), MethodAttributes.PinvokeImpl | MethodAttributes.PrivateScope | MethodAttributes.Static);
 				native.ImplAttributes = MethodImplAttributes.Native | MethodImplAttributes.Unmanaged | MethodImplAttributes.PreserveSig;
 				// Attempt to improve performance --- failed with StackOverflowException... :/
-				//var suppressAttr = ctx.Method.Module.CorLibTypes.GetTypeRef("System.Security", "SuppressUnmanagedCodeSecurityAttribute").ResolveThrow();
+				//var suppressAttr = ctx.Method.Module.CorLibTypes.GetTypeRef("System.Security", "SuppressUnmanagedCodeSecurityAttribute").ResolveOrThrow();
 				//native.CustomAttributes.Add(new CustomAttribute((MemberRef)ctx.Method.Module.Import(suppressAttr.FindDefaultConstructor())));
 				//native.HasSecurity = true;
 				ctx.Method.Module.GlobalType.Methods.Add(native);
@@ -97,8 +98,10 @@ namespace Confuser.Protections.ControlFlow {
 					codeChunk = writer.MethodBodies.Add(new MethodBody(code));
 				}
 				else if (e.WriterEvent == ModuleWriterEvent.EndCalculateRvasAndFileOffsets) {
-					uint rid = writer.MetaData.GetRid(native);
-					writer.MetaData.TablesHeap.MethodTable[rid].RVA = (uint)codeChunk.RVA;
+					uint rid = writer.Metadata.GetRid(native);
+					var methodTable = writer.Metadata.TablesHeap.MethodTable;
+					var row = methodTable[rid];
+					methodTable[rid] = new RawMethodRow((uint)codeChunk.RVA, row.ImplFlags, row.Flags, row.Name, row.Signature, row.ParamList);
 				}
 			}
 		}

@@ -1,10 +1,12 @@
 param(
     [string]$Configuration = "Release",
-    [string]$ConfuserRoot = "D:\dev\confuser-lab\src\ConfuserEx",
-    [string]$KoiRoot = "D:\dev\confuser-lab\src\KoiVM",
-    [string]$MsBuild = "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\amd64\MSBuild.exe",
-    [string]$TargetFrameworkRoot = "D:\dev\confuser-lab\tooling\reference-assemblies"
+    [string]$ConfuserRoot = "",
+    [string]$KoiRoot = "..\KoiVM",
+    [string]$DotNet = "dotnet"
 )
+
+if ([string]::IsNullOrEmpty($ConfuserRoot)) { $ConfuserRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path }
+if (-not [System.IO.Path]::IsPathRooted($KoiRoot)) { $KoiRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $KoiRoot)) }
 
 $ErrorActionPreference = "Stop"
 
@@ -17,10 +19,7 @@ Write-Host ""
 Write-Host "[1] Building ConfuserEx..."
 Push-Location $ConfuserRoot
 try {
-    & $MsBuild ".\Confuser2.sln" `
-        /m /t:Build /p:Configuration=$Configuration `
-        "/p:TargetFrameworkRootPath=$TargetFrameworkRoot" `
-        /v:minimal
+    & $DotNet build ".\Confuser.CLI\Confuser.CLI.csproj" -c $Configuration -p:UseSharedCompilation=false -v:minimal --nologo
     if ($LASTEXITCODE -ne 0) { throw "ConfuserEx build failed" }
 }
 finally { Pop-Location }

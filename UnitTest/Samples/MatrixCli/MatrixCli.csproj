@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net20;net35;net40;net45;net451;net452;net46;net461;net462;net47;net471;net472;net48;net481;net8.0;net10.0</TargetFrameworks>
+    <AssemblyName>MatrixCli</AssemblyName>
+    <RootNamespace>MatrixCli</RootNamespace>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\MatrixLogic.cs" Link="MatrixLogic.cs" />
+    <EmbeddedResource Include="matrix-data.txt">
+      <LogicalName>matrix-resource.txt</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>

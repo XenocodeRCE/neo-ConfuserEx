@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using UnreachableException = Confuser.Core.UnreachableException;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -10,16 +11,13 @@ using Confuser.Core.Services;
 using Confuser.Renamer;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
+using dnlib.DotNet.MD;
 using dnlib.DotNet.Writer;
 
 namespace Confuser.Protections.AntiTamper {
 	internal class JITMode : IModeHandler {
-		static readonly CilBody NopBody = new CilBody {
-			Instructions = {
-				Instruction.Create(OpCodes.Ldnull),
-				Instruction.Create(OpCodes.Throw)
-			}
-		};
+		// Must match AntiTamperJIT.MarkerMagic in Confuser.Runtime.
+		const ulong MarkerMagic = 0x4A5449542D525543;
 
 		uint c;
 		MethodDef cctor;
@@ -115,8 +113,15 @@ namespace Confuser.Protections.AntiTamper {
 			context.CurrentModule.GlobalType.Methods.Add(cctorRepl);
 			name.MarkHelper(cctorRepl, marker, parent);
 
-			MutationHelper.InjectKeys(defs.OfType<MethodDef>().Single(method => method.Name == "HookHandler"),
+			MutationHelper.InjectKeys(defs.OfType<MethodDef>().Single(method => method.Name == "ProcessMethod"),
 			                          new[] { 0 }, new[] { (int)key });
+
+			MethodDef hookCoreClr = defs.OfType<MethodDef>().Single(method => method.Name == "HookCoreClrEntry");
+			name.SetCanRename(hookCoreClr, false);
+			TargetFrameworkInfo framework = TargetFrameworkInfo.FromModule(context.CurrentModule);
+			if (!framework.IsNetFramework)
+				InjectUnmanagedCallersOnly(hookCoreClr, context.CurrentModule);
+
 			foreach (IDnlibDef def in defs) {
 				if (def.Name == "MethodData") {
 					var dataType = (TypeDef)def;
@@ -135,6 +140,8 @@ namespace Confuser.Protections.AntiTamper {
 				if (def is MethodDef)
 					parent.ExcludeMethod(context, (MethodDef)def);
 			}
+			// MarkHelper assigns random names to methods; the CoreCLR hook is resolved by name at runtime.
+			hookCoreClr.Name = "HookCoreClrEntry";
 			parent.ExcludeMethod(context, cctor);
 		}
 
@@ -186,7 +193,7 @@ namespace Confuser.Protections.AntiTamper {
 				}
 			}
 			if (moved)
-				writer.Sections.Add(peSection);
+				writer.AddSection(peSection);
 
 			// create section
 			var nameBuffer = new byte[8];
@@ -205,30 +212,130 @@ namespace Confuser.Protections.AntiTamper {
 			newSection.Add(new ByteArrayChunk(random.NextBytes(0x10)), 0x10);
 
 			// create index
-			var bodyIndex = new JITBodyIndex(methods.Select(method => writer.MetaData.GetToken(method).Raw));
+			var targets = methods.Where(method => method.HasBody).ToList();
+			var bodyIndex = new JITBodyIndex(targets.Count);
 			newSection.Add(bodyIndex, 0x10);
 
 			// save methods
-			foreach (MethodDef method in methods.WithProgress(context.Logger)) {
-				if (!method.HasBody)
-					continue;
-
-				MDToken token = writer.MetaData.GetToken(method);
+			uint id = 0;
+			foreach (MethodDef method in targets.WithProgress(context.Logger)) {
+				MDToken token = writer.Metadata.GetToken(method);
 
 				var jitBody = new JITMethodBody();
-				var bodyWriter = new JITMethodBodyWriter(writer.MetaData, method.Body, jitBody, random.NextUInt32(), writer.MetaData.KeepOldMaxStack || method.Body.KeepOldMaxStack);
+				var bodyWriter = new JITMethodBodyWriter(writer.Metadata, method.Body, jitBody, random.NextUInt32(), writer.Metadata.KeepOldMaxStack || method.Body.KeepOldMaxStack);
 				bodyWriter.Write();
-				jitBody.Serialize(token.Raw, key, fieldLayout);
-				bodyIndex.Add(token.Raw, jitBody);
+				jitBody.Serialize(id, key, fieldLayout);
+				bodyIndex.Add(id, jitBody);
 
-				method.Body = NopBody;
-				writer.MetaData.TablesHeap.MethodTable[token.Rid].ImplFlags |= (ushort)MethodImplAttributes.NoInlining;
+				method.Body = CreateStubBody(method.Body, jitBody, bodyWriter, id);
+				var methodTable = writer.Metadata.TablesHeap.MethodTable;
+				var methodRow = methodTable[token.Rid];
+				methodTable[token.Rid] = new RawMethodRow(methodRow.RVA, (ushort)(methodRow.ImplFlags | (ushort)MethodImplAttributes.NoInlining), methodRow.Flags, methodRow.Name, methodRow.Signature, methodRow.ParamList);
 				context.CheckCancellation();
+				id++;
 			}
 			bodyIndex.PopulateSection(newSection);
 
 			// padding to prevent bad size due to shift division
 			newSection.Add(new ByteArrayChunk(new byte[4]), 4);
+		}
+
+		static CilBody CreateStubBody(CilBody original, JITMethodBody jitBody, JITMethodBodyWriter bodyWriter, uint id) {
+			uint codeSize = (uint)jitBody.ILCode.Length;
+			var stub = new CilBody {
+				InitLocals = original.InitLocals,
+				KeepOldMaxStack = true,
+				MaxStack = (ushort)jitBody.MaxStack
+			};
+			foreach (Local variable in original.Variables)
+				stub.Variables.Add(new Local(variable.Type));
+
+			// The stub keeps the original exception handler ranges so the runtime does not need to
+			// supply them: pad with one-byte NOPs up to the end of the last handler region, then
+			// append the marker which encodes the method id.
+			var nopped = new List<Instruction>();
+			uint padLength = 0;
+			foreach (ExceptionHandler eh in original.ExceptionHandlers) {
+				padLength = MaxOffset(padLength, bodyWriter.GetInstructionOffset(eh.TryStart, codeSize));
+				padLength = MaxOffset(padLength, bodyWriter.GetInstructionOffset(eh.TryEnd, codeSize));
+				padLength = MaxOffset(padLength, bodyWriter.GetInstructionOffset(eh.HandlerStart, codeSize));
+				padLength = MaxOffset(padLength, bodyWriter.GetInstructionOffset(eh.HandlerEnd, codeSize));
+				if (eh.HandlerType == ExceptionHandlerType.Filter)
+					padLength = MaxOffset(padLength, bodyWriter.GetInstructionOffset(eh.FilterStart, codeSize));
+			}
+			for (uint i = 0; i < padLength; i++) {
+				Instruction nop = Instruction.Create(OpCodes.Nop);
+				nopped.Add(nop);
+				stub.Instructions.Add(nop);
+			}
+
+			Instruction marker = Instruction.Create(OpCodes.Ldc_I8, (long)MarkerMagic);
+			stub.Instructions.Add(marker);
+			stub.Instructions.Add(Instruction.Create(OpCodes.Pop));
+			stub.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4, unchecked((int)id)));
+			stub.Instructions.Add(Instruction.Create(OpCodes.Pop));
+			stub.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+			stub.Instructions.Add(Instruction.Create(OpCodes.Throw));
+
+			foreach (ExceptionHandler eh in original.ExceptionHandlers) {
+				var handler = new ExceptionHandler(eh.HandlerType) {
+					TryStart = StubInstructionAt(nopped, marker, bodyWriter.GetInstructionOffset(eh.TryStart, codeSize)),
+					TryEnd = StubInstructionAt(nopped, marker, bodyWriter.GetInstructionOffset(eh.TryEnd, codeSize)),
+					HandlerStart = StubInstructionAt(nopped, marker, bodyWriter.GetInstructionOffset(eh.HandlerStart, codeSize)),
+					HandlerEnd = StubInstructionAt(nopped, marker, bodyWriter.GetInstructionOffset(eh.HandlerEnd, codeSize)),
+					CatchType = eh.CatchType
+				};
+				if (eh.HandlerType == ExceptionHandlerType.Filter)
+					handler.FilterStart = StubInstructionAt(nopped, marker, bodyWriter.GetInstructionOffset(eh.FilterStart, codeSize));
+				stub.ExceptionHandlers.Add(handler);
+			}
+			return stub;
+		}
+
+		static uint MaxOffset(uint current, uint value) {
+			return value > current ? value : current;
+		}
+
+		static Instruction StubInstructionAt(List<Instruction> nops, Instruction marker, uint offset) {
+			if (offset < nops.Count)
+				return nops[(int)offset];
+			return marker;
+		}
+
+		static void InjectUnmanagedCallersOnly(MethodDef method, ModuleDef module) {
+			var corlib = module.CorLibTypes.AssemblyRef;
+			var attrType = new TypeRefUser(module, "System.Runtime.InteropServices", "UnmanagedCallersOnlyAttribute", corlib);
+			var ctor = new MemberRefUser(module, ".ctor", MethodSig.CreateInstance(module.CorLibTypes.Void), attrType);
+			byte[] blob = BuildUnmanagedCallersOnlyBlob("System.Runtime.CompilerServices.CallConvThiscall, " + corlib.FullName);
+			method.CustomAttributes.Add(new CustomAttribute(ctor, blob));
+		}
+
+		static byte[] BuildUnmanagedCallersOnlyBlob(string callConvTypeName) {
+			byte[] name = Encoding.UTF8.GetBytes(callConvTypeName);
+			var blob = new List<byte>();
+			blob.AddRange(new byte[] { 0x01, 0x00 }); // prolog
+			blob.AddRange(new byte[] { 0x01, 0x00 }); // named argument count
+			blob.Add(0x53); // FIELD
+			blob.Add(0x1D); // SZARRAY
+			blob.Add(0x50); // TYPE (System.Type)
+			byte[] fieldName = Encoding.ASCII.GetBytes("CallConvs");
+			blob.Add((byte)fieldName.Length);
+			blob.AddRange(fieldName);
+			blob.AddRange(BitConverter.GetBytes(1)); // array length
+			if (name.Length < 0x80)
+				blob.Add((byte)name.Length);
+			else if (name.Length < 0x4000) {
+				blob.Add((byte)(0x80 | (name.Length >> 8)));
+				blob.Add((byte)(name.Length & 0xFF));
+			}
+			else {
+				blob.Add((byte)(0xC0 | (name.Length >> 24)));
+				blob.Add((byte)((name.Length >> 16) & 0xFF));
+				blob.Add((byte)((name.Length >> 8) & 0xFF));
+				blob.Add((byte)(name.Length & 0xFF));
+			}
+			blob.AddRange(name);
+			return blob.ToArray();
 		}
 
 		void EncryptSection(ModuleWriterBase writer) {
@@ -246,7 +353,7 @@ namespace Confuser.Protections.AntiTamper {
 			uint encLoc = 0, encSize = 0;
 			int origSects = -1;
 			if (writer is NativeModuleWriter && writer.Module is ModuleDefMD)
-				origSects = ((ModuleDefMD)writer.Module).MetaData.PEImage.ImageSectionHeaders.Count;
+				origSects = ((ModuleDefMD)writer.Module).Metadata.PEImage.ImageSectionHeaders.Count;
 			for (int i = 0; i < sections; i++) {
 				uint nameHash;
 				if (origSects > 0) {

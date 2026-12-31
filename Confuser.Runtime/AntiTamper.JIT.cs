@@ -1,19 +1,20 @@
-﻿using System;
+using System;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Confuser.Runtime {
 	internal static unsafe class AntiTamperJIT {
+		// Every stubbed method body ends with: ldc.i8 magic; pop; ldc.i4 id; pop; ldnull; throw
+		const ulong MarkerMagic = 0x4A5449542D525543;
+		const int MarkerSize = 18;
+
 		static uint* ptr;
 		static uint len;
-		static IntPtr moduleHnd;
-		static compileMethod originalDelegate;
 
-		static bool ver4;
-		static bool ver5;
-
-		static compileMethod handler;
+		static compileMethodStd originalStd;
+		static compileMethodThis originalCore;
+		static compileMethodStd handlerStd;
 
 		public static void Initialize() {
 			Module m = typeof(AntiTamperNormal).Module;
@@ -61,7 +62,8 @@ namespace Confuser.Runtime {
 
 			uint h = 0;
 			uint* u = e;
-			VirtualProtect((IntPtr)e, l << 2, 0x40, out z);
+			uint oldPl;
+			VirtualProtect((IntPtr)e, l << 2, 0x40, out oldPl);
 			for (uint i = 0; i < l; i++) {
 				*e ^= y[h & 0xf];
 				y[h & 0xf] = (y[h & 0xf] ^ (*e++)) + 0x3dbb2819;
@@ -71,18 +73,36 @@ namespace Confuser.Runtime {
 			ptr = u + 4;
 			len = *ptr++;
 
-			ver4 = Environment.Version.Major == 4;
-			ModuleHandle hnd = m.ModuleHandle;
-			if (ver4) {
-				ulong* str = stackalloc ulong[1];
-				str[0] = 0x0061746144705f6d; //m_pData.
-				moduleHnd = (IntPtr)m.GetType().GetField(new string((sbyte*)str), BindingFlags.NonPublic | BindingFlags.Instance).GetValue(m);
-				ver5 = Environment.Version.Revision > 17020;
-			}
+			PrepareHookMethods();
+			if (IsCoreClr())
+				HookCoreClr();
 			else
-				moduleHnd = *(IntPtr*)(&hnd);
+				HookFramework(Environment.Version.Major == 4);
+		}
 
-			Hook();
+		static bool IsCoreClr() {
+			return typeof(object).Assembly.GetName().Name == "System.Private.CoreLib";
+		}
+
+		// Every method executed while the JIT hook is active must already be compiled: compiling a
+		// method from inside the hook would re-enter the hook (the JIT can even trigger static
+		// constructors while compiling a caller on .NET Framework).
+		static void PrepareHookMethods() {
+			compileMethodStd frameworkHook = HookFrameworkEntry;
+			RuntimeHelpers.PrepareMethod(frameworkHook.Method.MethodHandle);
+			compileMethodThis coreClrHook = HookCoreClrFallbackEntry;
+			RuntimeHelpers.PrepareMethod(coreClrHook.Method.MethodHandle);
+			processMethodDelegate process = ProcessMethod;
+			RuntimeHelpers.PrepareMethod(process.Method.MethodHandle);
+			isStubDelegate stub = IsStub;
+			RuntimeHelpers.PrepareMethod(stub.Method.MethodHandle);
+			findBodyDelegate find = FindBody;
+			RuntimeHelpers.PrepareMethod(find.Method.MethodHandle);
+			GC.KeepAlive(frameworkHook);
+			GC.KeepAlive(coreClrHook);
+			GC.KeepAlive(process);
+			GC.KeepAlive(stub);
+			GC.KeepAlive(find);
 		}
 
 		[DllImport("kernel32.dll")]
@@ -92,419 +112,190 @@ namespace Confuser.Runtime {
 		static extern IntPtr GetProcAddress(IntPtr lib, string proc);
 
 		[DllImport("kernel32.dll")]
+		static extern IntPtr GetModuleHandle(string lib);
+
+		[DllImport("kernel32.dll")]
 		static extern bool VirtualProtect(IntPtr lpAddress, uint dwSize, uint flNewProtect, out uint lpflOldProtect);
 
-		static void Hook() {
-			ulong* ptr = stackalloc ulong[2];
-			if (ver4) {
-				ptr[0] = 0x642e74696a726c63; //clrjit.d
-				ptr[1] = 0x0000000000006c6c; //ll......
+		static IntPtr GetJitModule(string name) {
+			IntPtr h = GetModuleHandle(name);
+			if (h != IntPtr.Zero)
+				return h;
+			try {
+				string loc = typeof(object).Assembly.Location;
+				if (loc != null && loc.Length > 0) {
+					int idx = loc.LastIndexOf('\\');
+					if (idx > 0) {
+						h = LoadLibrary(loc.Substring(0, idx + 1) + name);
+						if (h != IntPtr.Zero)
+							return h;
+					}
+				}
+			}
+			catch {
+			}
+			return LoadLibrary(name);
+		}
+
+		static IntPtr GetJitVTable(string jitName) {
+			IntPtr jit = GetJitModule(jitName);
+			IntPtr getJitPtr = GetProcAddress(jit, "getJit");
+			var getJit = (getJitDelegate)Marshal.GetDelegateForFunctionPointer(getJitPtr, typeof(getJitDelegate));
+			return *(IntPtr*)getJit();
+		}
+
+		static void HookFramework(bool ver4) {
+			IntPtr vtable = GetJitVTable(ver4 ? "clrjit.dll" : "mscorjit.dll");
+			IntPtr compileMethod = *(IntPtr*)vtable;
+
+			originalStd = (compileMethodStd)Marshal.GetDelegateForFunctionPointer(compileMethod, typeof(compileMethodStd));
+			handlerStd = HookFrameworkEntry;
+			PatchVTable(vtable, Marshal.GetFunctionPointerForDelegate(handlerStd));
+		}
+
+		static void HookCoreClr() {
+			IntPtr vtable = GetJitVTable("clrjit.dll");
+			IntPtr compileMethod = *(IntPtr*)vtable;
+
+			originalCore = (compileMethodThis)Marshal.GetDelegateForFunctionPointer(compileMethod, typeof(compileMethodThis));
+			WarmupCoreDelegate();
+
+			// HookCoreClrEntry must keep this name (the protection restores it after renaming) and is
+			// tagged with UnmanagedCallersOnly by the protection. It is resolved by name because the
+			// runtime library itself is compiled without that attribute.
+			MethodInfo hookMethod = typeof(AntiTamperJIT).GetMethod("HookCoreClrEntry", BindingFlags.Static | BindingFlags.NonPublic);
+			if (hookMethod != null && Environment.Version.Major >= 5) {
+				RuntimeHelpers.PrepareMethod(hookMethod.MethodHandle);
+				PatchVTable(vtable, hookMethod.MethodHandle.GetFunctionPointer());
 			}
 			else {
-				ptr[0] = 0x74696a726f63736d; //mscorjit
-				ptr[1] = 0x000000006c6c642e; //.dll....
+				// .NET Core 3.x has no UnmanagedCallersOnlyAttribute. A reverse P/Invoke delegate
+				// overflows the stack when invoked from compileMethod, so call the pre-JITted
+				// managed method through its native entry point directly (x64 calling convention
+				// matches the compileMethod signature).
+				compileMethodThis fallback = HookCoreClrFallbackEntry;
+				RuntimeHelpers.PrepareMethod(fallback.Method.MethodHandle);
+				PatchVTable(vtable, fallback.Method.MethodHandle.GetFunctionPointer());
 			}
-			IntPtr jit = LoadLibrary(new string((sbyte*)ptr));
-			ptr[0] = 0x000074694a746567; //getJit
-			var get = (getJit)Marshal.GetDelegateForFunctionPointer(GetProcAddress(jit, new string((sbyte*)ptr)), typeof(getJit));
-			IntPtr hookPosition = *get();
-			IntPtr original = *(IntPtr*)hookPosition;
+		}
 
-			IntPtr trampoline;
+		// Force the managed-to-native call path of the delegate to be compiled before installing the hook.
+		static void WarmupCoreDelegate() {
+			IntPtr stub = Marshal.AllocHGlobal(16);
+			try {
+				byte* code = (byte*)stub;
+				if (IntPtr.Size == 8) {
+					code[0] = 0x31;
+					code[1] = 0xC0;
+					code[2] = 0xC3;
+				}
+				else {
+					code[0] = 0x31;
+					code[1] = 0xC0;
+					code[2] = 0xC2;
+					code[3] = 0x14;
+					code[4] = 0x00;
+				}
+				uint op;
+				VirtualProtect(stub, 16, 0x40, out op);
+				var dummy = (compileMethodThis)Marshal.GetDelegateForFunctionPointer(stub, typeof(compileMethodThis));
+				IntPtr* nativeEntry = null;
+				uint* nativeSizeOfCode = null;
+				dummy(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0, nativeEntry, nativeSizeOfCode);
+			}
+			finally {
+				Marshal.FreeHGlobal(stub);
+			}
+		}
+
+		static void PatchVTable(IntPtr vtable, IntPtr handler) {
 			uint oldPl;
-			if (IntPtr.Size == 8) {
-				trampoline = Marshal.AllocHGlobal(16);
-				var tptr = (ulong*)trampoline;
-				tptr[0] = 0xffffffffffffb848;
-				tptr[1] = 0x90909090e0ffffff;
-
-				VirtualProtect(trampoline, 12, 0x40, out oldPl);
-				Marshal.WriteIntPtr(trampoline, 2, original);
-			}
-			else {
-				trampoline = Marshal.AllocHGlobal(8);
-				var tptr = (ulong*)trampoline;
-				tptr[0] = 0x90e0ffffffffffb8;
-
-				VirtualProtect(trampoline, 7, 0x40, out oldPl);
-				Marshal.WriteIntPtr(trampoline, 1, original);
-			}
-
-			originalDelegate = (compileMethod)Marshal.GetDelegateForFunctionPointer(trampoline, typeof(compileMethod));
-			handler = HookHandler;
-
-			RuntimeHelpers.PrepareDelegate(originalDelegate);
-			RuntimeHelpers.PrepareDelegate(handler);
-
-			VirtualProtect(hookPosition, (uint)IntPtr.Size, 0x40, out oldPl);
-			Marshal.WriteIntPtr(hookPosition, Marshal.GetFunctionPointerForDelegate(handler));
-			VirtualProtect(hookPosition, (uint)IntPtr.Size, oldPl, out oldPl);
+			VirtualProtect(vtable, (uint)IntPtr.Size, 0x40, out oldPl);
+			Marshal.WriteIntPtr(vtable, handler);
+			VirtualProtect(vtable, (uint)IntPtr.Size, oldPl, out oldPl);
 		}
 
-		static void ExtractLocalVars(CORINFO_METHOD_INFO* info, uint len, byte* localVar) {
-			void* sigInfo;
-			if (ver4) {
-				if (IntPtr.Size == 8)
-					sigInfo = (CORINFO_SIG_INFO_x64*)((uint*)(info + 1) + (ver5 ? 7 : 5)) + 1;
-				else
-					sigInfo = (CORINFO_SIG_INFO_x86*)((uint*)(info + 1) + (ver5 ? 5 : 4)) + 1;
-			}
-			else {
-				if (IntPtr.Size == 8)
-					sigInfo = (CORINFO_SIG_INFO_x64*)((uint*)(info + 1) + 3) + 1;
-				else
-					sigInfo = (CORINFO_SIG_INFO_x86*)((uint*)(info + 1) + 3) + 1;
-			}
-
-			if (IntPtr.Size == 8)
-				((CORINFO_SIG_INFO_x64*)sigInfo)->sig = (IntPtr)localVar;
-			else
-				((CORINFO_SIG_INFO_x86*)sigInfo)->sig = (IntPtr)localVar;
-			localVar++;
-			byte b = *localVar;
-			ushort numArgs;
-			IntPtr args;
-			if ((b & 0x80) == 0) {
-				numArgs = b;
-				args = (IntPtr)(localVar + 1);
-			}
-			else {
-				numArgs = (ushort)(((uint)(b & ~0x80) << 8) | *(localVar + 1));
-				args = (IntPtr)(localVar + 2);
-			}
-
-			if (IntPtr.Size == 8) {
-				var sigInfox64 = (CORINFO_SIG_INFO_x64*)sigInfo;
-				sigInfox64->callConv = 0;
-				sigInfox64->retType = 1;
-				sigInfox64->flags = 1;
-				sigInfox64->numArgs = numArgs;
-				sigInfox64->args = args;
-			}
-			else {
-				var sigInfox86 = (CORINFO_SIG_INFO_x86*)sigInfo;
-				sigInfox86->callConv = 0;
-				sigInfox86->retType = 1;
-				sigInfox86->flags = 1;
-				sigInfox86->numArgs = numArgs;
-				sigInfox86->args = args;
-			}
+		static uint HookFrameworkEntry(IntPtr self, IntPtr comp, IntPtr info, uint flags, IntPtr* nativeEntry, uint* nativeSizeOfCode) {
+			return ProcessMethod(self, comp, info, flags, nativeEntry, nativeSizeOfCode, false);
 		}
 
-		static uint HookHandler(IntPtr self, ICorJitInfo* comp, CORINFO_METHOD_INFO* info, uint flags, byte** nativeEntry, uint* nativeSizeOfCode) {
-			if (info != null && info->scope == moduleHnd && info->ILCode[0] == 0x14) {
-				uint token;
-				if (ver5) {
-					var getMethodDef = (getMethodDefFromMethod)Marshal.GetDelegateForFunctionPointer(comp->vfptr[0x64], typeof(getMethodDefFromMethod));
-					token = getMethodDef((IntPtr)comp, info->ftn);
-				}
-				else {
-					ICorClassInfo* clsInfo = ICorStaticInfo.ICorClassInfo(ICorDynamicInfo.ICorStaticInfo(ICorJitInfo.ICorDynamicInfo(comp)));
-					int gmdSlot = 12 + (ver4 ? 2 : 1);
-					var getMethodDef = (getMethodDefFromMethod)Marshal.GetDelegateForFunctionPointer(clsInfo->vfptr[gmdSlot], typeof(getMethodDefFromMethod));
-					token = getMethodDef((IntPtr)clsInfo, info->ftn);
-				}
-
-				uint lo = 0, hi = len;
-				uint? offset = null;
-				while (hi >= lo) {
-					uint mid = lo + ((hi - lo) >> 1);
-					uint midTok = *(ptr + (mid << 1));
-					if (midTok == token) {
-						offset = *(ptr + (mid << 1) + 1);
-						break;
-					}
-					if (midTok < token)
-						lo = mid + 1;
-					else
-						hi = mid - 1;
-				}
-				if (offset == null)
-					return originalDelegate(self, comp, info, flags, nativeEntry, nativeSizeOfCode);
-
-				uint* dataPtr = ptr + (uint)offset;
-				uint dataLen = *dataPtr++;
-				var newPtr = (uint*)Marshal.AllocHGlobal((int)dataLen << 2);
-				try {
-					var data = (MethodData*)newPtr;
-					uint* copyData = newPtr;
-
-					uint state = token * (uint)Mutation.KeyI0;
-					uint counter = state;
-					for (uint i = 0; i < dataLen; i++) {
-						*copyData = *dataPtr++ ^ state;
-						state += (*copyData++) ^ counter;
-						counter ^= (state >> 5) | (state << 27);
-					}
-
-					info->ILCodeSize = data->ILCodeSize;
-					if (ver4) {
-						*((uint*)(info + 1) + 0) = data->MaxStack;
-						*((uint*)(info + 1) + 1) = data->EHCount;
-						*((uint*)(info + 1) + 2) = data->Options;
-					}
-					else {
-						*((ushort*)(info + 1) + 0) = (ushort)data->MaxStack;
-						*((ushort*)(info + 1) + 1) = (ushort)data->EHCount;
-						*((uint*)(info + 1) + 1) = data->Options;
-					}
-
-					var body = (byte*)(data + 1);
-
-					info->ILCode = body;
-					body += info->ILCodeSize;
-
-					if (data->LocalVars != 0) {
-						ExtractLocalVars(info, data->LocalVars, body);
-						body += data->LocalVars;
-					}
-
-					var ehPtr = (CORINFO_EH_CLAUSE*)body;
-
-					uint ret;
-					if (ver5) {
-						CorJitInfoHook hook = CorJitInfoHook.Hook(comp, info->ftn, ehPtr);
-						ret = originalDelegate(self, comp, info, flags, nativeEntry, nativeSizeOfCode);
-						hook.Dispose();
-					}
-					else {
-						CorMethodInfoHook hook = CorMethodInfoHook.Hook(comp, info->ftn, ehPtr);
-						ret = originalDelegate(self, comp, info, flags, nativeEntry, nativeSizeOfCode);
-						hook.Dispose();
-					}
-
-					return ret;
-				}
-				finally {
-					Marshal.FreeHGlobal((IntPtr)newPtr);
-				}
-			}
-			return originalDelegate(self, comp, info, flags, nativeEntry, nativeSizeOfCode);
+		static uint HookCoreClrEntry(IntPtr self, IntPtr comp, IntPtr info, uint flags, IntPtr* nativeEntry, uint* nativeSizeOfCode) {
+			return ProcessMethod(self, comp, info, flags, nativeEntry, nativeSizeOfCode, true);
 		}
 
-		#region JIT internal
-
-		static bool hasLinkInfo;
-
-		[StructLayout(LayoutKind.Sequential, Size = 0x18)]
-		struct CORINFO_EH_CLAUSE { }
-
-		[StructLayout(LayoutKind.Sequential, Pack = 1)]
-		struct CORINFO_METHOD_INFO {
-			public IntPtr ftn;
-			public IntPtr scope;
-			public byte* ILCode;
-			public uint ILCodeSize;
+		static uint HookCoreClrFallbackEntry(IntPtr self, IntPtr comp, IntPtr info, uint flags, IntPtr* nativeEntry, uint* nativeSizeOfCode) {
+			return ProcessMethod(self, comp, info, flags, nativeEntry, nativeSizeOfCode, true);
 		}
 
-		[StructLayout(LayoutKind.Sequential)]
-		struct CORINFO_SIG_INFO_x64 {
-			public uint callConv;
-			uint pad1;
-			public IntPtr retTypeClass;
-			public IntPtr retTypeSigClass;
-			public byte retType;
-			public byte flags;
-			public ushort numArgs;
-			uint pad2;
-			public CORINFO_SIG_INST_x64 sigInst;
-			public IntPtr args;
-			public IntPtr sig;
-			public IntPtr scope;
-			public uint token;
-			uint pad3;
-		}
-
-		[StructLayout(LayoutKind.Sequential)]
-		struct CORINFO_SIG_INFO_x86 {
-			public uint callConv;
-			public IntPtr retTypeClass;
-			public IntPtr retTypeSigClass;
-			public byte retType;
-			public byte flags;
-			public ushort numArgs;
-			public CORINFO_SIG_INST_x86 sigInst;
-			public IntPtr args;
-			public IntPtr sig;
-			public IntPtr scope;
-			public uint token;
-		}
-
-		[StructLayout(LayoutKind.Sequential, Size = 32)]
-		struct CORINFO_SIG_INST_x64 { }
-
-		[StructLayout(LayoutKind.Sequential, Size = 16)]
-		struct CORINFO_SIG_INST_x86 { }
-
-		[StructLayout(LayoutKind.Sequential)]
-		struct ICorClassInfo {
-			public readonly IntPtr* vfptr;
-		}
-
-		[StructLayout(LayoutKind.Sequential)]
-		struct ICorDynamicInfo {
-			public IntPtr* vfptr;
-			public int* vbptr;
-
-			public static ICorStaticInfo* ICorStaticInfo(ICorDynamicInfo* ptr) {
-				return (ICorStaticInfo*)((byte*)&ptr->vbptr + ptr->vbptr[hasLinkInfo ? 9 : 8]);
-			}
-		}
-
-		[StructLayout(LayoutKind.Sequential)]
-		struct ICorJitInfo {
-			public IntPtr* vfptr;
-			public int* vbptr;
-
-			public static ICorDynamicInfo* ICorDynamicInfo(ICorJitInfo* ptr) {
-				hasLinkInfo = ptr->vbptr[10] > 0 && ptr->vbptr[10] >> 16 == 0; // != 0 and hiword byte == 0
-				return (ICorDynamicInfo*)((byte*)&ptr->vbptr + ptr->vbptr[hasLinkInfo ? 10 : 9]);
-			}
-		}
-
-		[StructLayout(LayoutKind.Sequential)]
-		struct ICorMethodInfo {
-			public IntPtr* vfptr;
-		}
-
-		[StructLayout(LayoutKind.Sequential)]
-		struct ICorModuleInfo {
-			public IntPtr* vfptr;
-		}
-
-		[StructLayout(LayoutKind.Sequential)]
-		struct ICorStaticInfo {
-			public IntPtr* vfptr;
-			public int* vbptr;
-
-			public static ICorMethodInfo* ICorMethodInfo(ICorStaticInfo* ptr) {
-				return (ICorMethodInfo*)((byte*)&ptr->vbptr + ptr->vbptr[1]);
-			}
-
-			public static ICorModuleInfo* ICorModuleInfo(ICorStaticInfo* ptr) {
-				return (ICorModuleInfo*)((byte*)&ptr->vbptr + ptr->vbptr[2]);
-			}
-
-			public static ICorClassInfo* ICorClassInfo(ICorStaticInfo* ptr) {
-				return (ICorClassInfo*)((byte*)&ptr->vbptr + ptr->vbptr[3]);
-			}
-		}
-
-		#endregion
-
-		class CorMethodInfoHook {
-			static int ehNum = -1;
-			public CORINFO_EH_CLAUSE* clauses;
-			public IntPtr ftn;
-			public ICorMethodInfo* info;
-			public getEHinfo n_getEHinfo;
-			public IntPtr* newVfTbl;
-
-			public getEHinfo o_getEHinfo;
-			public IntPtr* oldVfTbl;
-
-			void hookEHInfo(IntPtr self, IntPtr ftn, uint EHnumber, CORINFO_EH_CLAUSE* clause) {
-				if (ftn == this.ftn) {
-					*clause = clauses[EHnumber];
-				}
-				else {
-					o_getEHinfo(self, ftn, EHnumber, clause);
-				}
-			}
-
-			public void Dispose() {
-				Marshal.FreeHGlobal((IntPtr)newVfTbl);
-				info->vfptr = oldVfTbl;
-			}
-
-			public static CorMethodInfoHook Hook(ICorJitInfo* comp, IntPtr ftn, CORINFO_EH_CLAUSE* clauses) {
-				ICorMethodInfo* mtdInfo = ICorStaticInfo.ICorMethodInfo(ICorDynamicInfo.ICorStaticInfo(ICorJitInfo.ICorDynamicInfo(comp)));
-				IntPtr* vfTbl = mtdInfo->vfptr;
-				const int SLOT_NUM = 0x1B;
-				var newVfTbl = (IntPtr*)Marshal.AllocHGlobal(SLOT_NUM * IntPtr.Size);
-				for (int i = 0; i < SLOT_NUM; i++)
-					newVfTbl[i] = vfTbl[i];
-				if (ehNum == -1)
-					for (int i = 0; i < SLOT_NUM; i++) {
-						bool isEh = true;
-						for (var func = (byte*)vfTbl[i]; *func != 0xe9; func++)
-							if (IntPtr.Size == 8 ?
-								    (*func == 0x48 && *(func + 1) == 0x81 && *(func + 2) == 0xe9) :
-								    (*func == 0x83 && *(func + 1) == 0xe9)) {
-								isEh = false;
-								break;
+		static uint ProcessMethod(IntPtr self, IntPtr comp, IntPtr info, uint flags, IntPtr* nativeEntry, uint* nativeSizeOfCode, bool coreClr) {
+			if (info != IntPtr.Zero) {
+				byte* p = (byte*)info;
+				int ps = IntPtr.Size;
+				byte* il = *(byte**)(p + 2 * ps);
+				uint ilSize = *(uint*)(p + 3 * ps);
+				uint id;
+				if (il != null && IsStub(il, ilSize, out id)) {
+					uint* entry = FindBody(id);
+					if (entry != null) {
+						uint dataLen = *entry;
+						uint* newPtr = (uint*)Marshal.AllocHGlobal((int)dataLen << 2);
+						try {
+							uint* src = entry + 1;
+							uint* dst = newPtr;
+							uint state = (id + 1) * (uint)Mutation.KeyI0;
+							uint counter = state;
+							for (uint i = 0; i < dataLen; i++) {
+								*dst = *src++ ^ state;
+								state += (*dst) ^ counter;
+								counter ^= (state >> 5) | (state << 27);
+								dst++;
 							}
-						if (isEh) {
-							ehNum = i;
-							break;
+
+							var data = (MethodData*)newPtr;
+							byte* body = (byte*)(data + 1);
+							*(byte**)(p + 2 * ps) = body;
+							*(uint*)(p + 3 * ps) = data->ILCodeSize;
+
+							if (coreClr)
+								return originalCore(self, comp, info, flags, nativeEntry, nativeSizeOfCode);
+							return originalStd(self, comp, info, flags, nativeEntry, nativeSizeOfCode);
+						}
+						finally {
+							Marshal.FreeHGlobal((IntPtr)newPtr);
 						}
 					}
-
-				var ret = new CorMethodInfoHook {
-					ftn = ftn,
-					info = mtdInfo,
-					clauses = clauses,
-					newVfTbl = newVfTbl,
-					oldVfTbl = vfTbl
-				};
-
-				ret.n_getEHinfo = ret.hookEHInfo;
-				ret.o_getEHinfo = (getEHinfo)Marshal.GetDelegateForFunctionPointer(vfTbl[ehNum], typeof(getEHinfo));
-				newVfTbl[ehNum] = Marshal.GetFunctionPointerForDelegate(ret.n_getEHinfo);
-
-				mtdInfo->vfptr = newVfTbl;
-				return ret;
+				}
 			}
+			if (coreClr)
+				return originalCore(self, comp, info, flags, nativeEntry, nativeSizeOfCode);
+			return originalStd(self, comp, info, flags, nativeEntry, nativeSizeOfCode);
 		}
 
-		class CorJitInfoHook {
-			public CORINFO_EH_CLAUSE* clauses;
-			public IntPtr ftn;
-			public ICorJitInfo* info;
-			public getEHinfo n_getEHinfo;
-			public IntPtr* newVfTbl;
+		static bool IsStub(byte* il, uint size, out uint id) {
+			id = 0;
+			if (size < MarkerSize)
+				return false;
+			byte* m = il + (size - MarkerSize);
+			if (m[0] != 0x21 || *(ulong*)(m + 1) != MarkerMagic || m[9] != 0x26 || m[10] != 0x20 ||
+			    m[15] != 0x26 || m[16] != 0x14 || m[17] != 0x7A)
+				return false;
+			id = *(uint*)(m + 11);
+			return true;
+		}
 
-			public getEHinfo o_getEHinfo;
-			public IntPtr* oldVfTbl;
-
-			void hookEHInfo(IntPtr self, IntPtr ftn, uint EHnumber, CORINFO_EH_CLAUSE* clause) {
-				if (ftn == this.ftn) {
-					*clause = clauses[EHnumber];
-				}
-				else {
-					o_getEHinfo(self, ftn, EHnumber, clause);
-				}
+		static uint* FindBody(uint id) {
+			uint lo = 0, hi = len;
+			while (lo < hi) {
+				uint mid = lo + ((hi - lo) >> 1);
+				uint key = *(ptr + (mid << 1));
+				if (key == id)
+					return ptr + *(ptr + (mid << 1) + 1);
+				if (key < id)
+					lo = mid + 1;
+				else
+					hi = mid;
 			}
-
-			public void Dispose() {
-				Marshal.FreeHGlobal((IntPtr)newVfTbl);
-				info->vfptr = oldVfTbl;
-			}
-
-			public static CorJitInfoHook Hook(ICorJitInfo* comp, IntPtr ftn, CORINFO_EH_CLAUSE* clauses) {
-				const int slotNum = 8;
-
-				IntPtr* vfTbl = comp->vfptr;
-				const int SLOT_NUM = 0x9E;
-				var newVfTbl = (IntPtr*)Marshal.AllocHGlobal(SLOT_NUM * IntPtr.Size);
-				for (int i = 0; i < SLOT_NUM; i++)
-					newVfTbl[i] = vfTbl[i];
-
-				var ret = new CorJitInfoHook {
-					ftn = ftn,
-					info = comp,
-					clauses = clauses,
-					newVfTbl = newVfTbl,
-					oldVfTbl = vfTbl
-				};
-
-				ret.n_getEHinfo = ret.hookEHInfo;
-				ret.o_getEHinfo = (getEHinfo)Marshal.GetDelegateForFunctionPointer(vfTbl[slotNum], typeof(getEHinfo));
-				newVfTbl[slotNum] = Marshal.GetFunctionPointerForDelegate(ret.n_getEHinfo);
-
-				comp->vfptr = newVfTbl;
-				return ret;
-			}
+			return null;
 		}
 
 		[StructLayout(LayoutKind.Sequential)]
@@ -518,14 +309,17 @@ namespace Confuser.Runtime {
 		}
 
 		[UnmanagedFunctionPointer(CallingConvention.StdCall)]
-		delegate uint compileMethod(IntPtr self, ICorJitInfo* comp, CORINFO_METHOD_INFO* info, uint flags, byte** nativeEntry, uint* nativeSizeOfCode);
+		delegate uint compileMethodStd(IntPtr self, IntPtr comp, IntPtr info, uint flags, IntPtr* nativeEntry, uint* nativeSizeOfCode);
 
 		[UnmanagedFunctionPointer(CallingConvention.ThisCall)]
-		delegate void getEHinfo(IntPtr self, IntPtr ftn, uint EHnumber, CORINFO_EH_CLAUSE* clause);
+		delegate uint compileMethodThis(IntPtr self, IntPtr comp, IntPtr info, uint flags, IntPtr* nativeEntry, uint* nativeSizeOfCode);
 
-		delegate IntPtr* getJit();
+		delegate uint processMethodDelegate(IntPtr self, IntPtr comp, IntPtr info, uint flags, IntPtr* nativeEntry, uint* nativeSizeOfCode, bool coreClr);
 
-		[UnmanagedFunctionPointer(CallingConvention.ThisCall)]
-		delegate uint getMethodDefFromMethod(IntPtr self, IntPtr ftn);
+		delegate bool isStubDelegate(byte* il, uint size, out uint id);
+
+		delegate uint* findBodyDelegate(uint id);
+
+		delegate IntPtr getJitDelegate();
 	}
 }

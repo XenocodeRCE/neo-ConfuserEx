@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using UnreachableException = Confuser.Core.UnreachableException;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using Confuser.Core;
@@ -136,8 +137,7 @@ namespace Confuser.Protections.Resources {
 				repl.AddRange(arg);
 				repl.Add(Instruction.Create(OpCodes.Dup));
 				repl.Add(Instruction.Create(OpCodes.Ldtoken, moduleCtx.DataField));
-				repl.Add(Instruction.Create(OpCodes.Call, moduleCtx.Module.Import(
-					typeof(RuntimeHelpers).GetMethod("InitializeArray"))));
+				repl.Add(Instruction.Create(OpCodes.Call, moduleCtx.Module.GetInitializeArrayMethod()));
 				return repl.ToArray();
 			});
 			moduleCtx.Context.Registry.GetService<IConstantService>().ExcludeMethod(moduleCtx.Context, moduleCtx.InitMethod);

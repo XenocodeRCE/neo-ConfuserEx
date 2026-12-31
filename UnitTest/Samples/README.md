@@ -17,11 +17,15 @@ Le formatage numérique utilise `CultureInfo.InvariantCulture`.
 
 ## Compilation
 
-Les trois projets sont inclus dans `Confuser2.sln` sous le dossier de solution `Samples`.
+Les projets sont SDK-style (`net461`) et inclus dans `Confuser2.sln` sous le dossier de solution
+`Samples`.
 
 ```powershell
-# Depuis src/ConfuserEx/
-msbuild Confuser2.sln /t:Build /p:Configuration=Release
+# Depuis la racine du dépôt
+dotnet build .\UnitTest\Samples\BasicFlow\BasicFlow.csproj -c Release
+dotnet build .\UnitTest\Samples\ExceptionFlow\ExceptionFlow.csproj -c Release
+dotnet build .\UnitTest\Samples\Constants\Constants.csproj -c Release
+dotnet build .\UnitTest\Samples\KoiVmSample\KoiVmSample.csproj -c Release
 ```
 
 Les binaires Release sont produits dans le dossier `bin\Release\` de chaque projet.
@@ -61,3 +65,15 @@ Les binaires Release sont produits dans le dossier `bin\Release\` de chaque proj
 | Code de sortie  | `0`                                                                          |
 | Couverture      | chaînes (vide, ASCII, Unicode, répétées), int Min/Max, long Min/Max,        |
 |                 | float NaN, double ±Infinity, −0.0 vs +0.0, formatage InvariantCulture       |
+
+## Protection matrix samples (SDK-style, multi-target)
+
+Les projets `MatrixCli`, `MatrixLib`, `MatrixLibHost` et `MatrixWpf` (plus `Shared\MatrixLogic.cs`)
+sont utilisés par `UnitTest\ProtectionMatrix` pour vérifier les protections sur toute la famille
+.NET Framework (`net20`, `net35`, `net40`, `net45`, `net451`, `net452`, `net46`, `net461`, `net462`,
+`net47`, `net471`, `net472`, `net48`, `net481`) et .NET moderne (`net8.0`, `net10.0`) pour les
+applications console, bibliothèques (DLL) et WPF (WPF à partir de `net40`).
+
+Chaque échantillon est déterministe et lit la ressource embarquée `matrix-resource.txt` (pour tester
+la protection `resources`). Voir [BUILDING.md](../../BUILDING.md#protection-matrix-tests) pour
+l'exécution de la matrice.

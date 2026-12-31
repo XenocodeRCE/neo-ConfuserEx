@@ -1,9 +1,12 @@
 param(
     [Parameter(Mandatory)] [string]$ReportPath,
-    [string]$RepoRoot = "D:\dev\confuser-lab\src\ConfuserEx",
-    [string]$KoiRoot = "D:\dev\confuser-lab\src\KoiVM",
-    [string]$LabToolsRoot = "D:\dev\confuser-lab\lab-tools"
+    [string]$RepoRoot = "",
+    [string]$KoiRoot = "..\KoiVM",
+    [string]$LabToolsRoot = ""
 )
+
+if ([string]::IsNullOrEmpty($RepoRoot)) { $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path }
+if (-not [System.IO.Path]::IsPathRooted($KoiRoot)) { $KoiRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $KoiRoot)) }
 
 $ErrorActionPreference = "Continue"
 $failed = 0

@@ -165,25 +165,41 @@ namespace Confuser.Core {
 			if (CurrentModule == null)
 				return null;
 			if (CurrentModuleWriterOptions == null)
-				CurrentModuleWriterOptions = new NativeModuleWriterOptions(CurrentModule);
+				CurrentModuleWriterOptions = CreateNativeOptions(CurrentModule);
 
 			if (CurrentModuleWriterOptions is NativeModuleWriterOptions)
 				return (NativeModuleWriterOptions)CurrentModuleWriterOptions;
-			var newOptions = new NativeModuleWriterOptions(CurrentModule, CurrentModuleWriterOptions.Listener);
+			var oldOptions = CurrentModuleWriterOptions;
+			var newOptions = CreateNativeOptions(CurrentModule);
 			// Clone the current options to the new options
-			newOptions.AddCheckSum = CurrentModuleWriterOptions.AddCheckSum;
-			newOptions.Cor20HeaderOptions = CurrentModuleWriterOptions.Cor20HeaderOptions;
-			newOptions.Logger = CurrentModuleWriterOptions.Logger;
-			newOptions.MetaDataLogger = CurrentModuleWriterOptions.MetaDataLogger;
-			newOptions.MetaDataOptions = CurrentModuleWriterOptions.MetaDataOptions;
-			newOptions.ModuleKind = CurrentModuleWriterOptions.ModuleKind;
-			newOptions.PEHeadersOptions = CurrentModuleWriterOptions.PEHeadersOptions;
-			newOptions.ShareMethodBodies = CurrentModuleWriterOptions.ShareMethodBodies;
-			newOptions.StrongNameKey = CurrentModuleWriterOptions.StrongNameKey;
-			newOptions.StrongNamePublicKey = CurrentModuleWriterOptions.StrongNamePublicKey;
-			newOptions.Win32Resources = CurrentModuleWriterOptions.Win32Resources;
+			newOptions.AddCheckSum = oldOptions.AddCheckSum;
+			newOptions.Cor20HeaderOptions = oldOptions.Cor20HeaderOptions;
+			newOptions.Logger = oldOptions.Logger;
+			newOptions.MetadataLogger = oldOptions.MetadataLogger;
+			newOptions.MetadataOptions = oldOptions.MetadataOptions;
+			newOptions.ModuleKind = oldOptions.ModuleKind;
+			newOptions.PEHeadersOptions = oldOptions.PEHeadersOptions;
+			newOptions.ShareMethodBodies = oldOptions.ShareMethodBodies;
+			newOptions.StrongNameKey = oldOptions.StrongNameKey;
+			newOptions.StrongNamePublicKey = oldOptions.StrongNamePublicKey;
+			newOptions.Win32Resources = oldOptions.Win32Resources;
+			newOptions.NoWin32Resources = oldOptions.NoWin32Resources;
+			newOptions.DelaySign = oldOptions.DelaySign;
+			newOptions.WritePdb = oldOptions.WritePdb;
+			newOptions.PdbOptions = oldOptions.PdbOptions;
+			newOptions.PdbFileName = oldOptions.PdbFileName;
+			newOptions.PdbFileNameInDebugDirectory = oldOptions.PdbFileNameInDebugDirectory;
+			newOptions.PdbStream = oldOptions.PdbStream;
 			CurrentModuleWriterOptions = newOptions;
 			return newOptions;
+		}
+
+		NativeModuleWriterOptions CreateNativeOptions(ModuleDefMD module) {
+			var options = new NativeModuleWriterOptions(module, optimizeImageSize: false);
+			var listener = CurrentModuleWriterListener;
+			if (listener != null)
+				options.WriterEvent += (sender, e) => listener.Raise(e.Writer, e.Event);
+			return options;
 		}
 	}
 }

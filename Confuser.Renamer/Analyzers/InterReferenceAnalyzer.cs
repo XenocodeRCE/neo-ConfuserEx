@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using Confuser.Core;
 using Confuser.Renamer.References;
@@ -35,7 +35,7 @@ namespace Confuser.Renamer.Analyzers {
 			for (uint i = 1; i <= len; i++) {
 				TypeRef typeRef = module.ResolveTypeRef(i);
 
-				TypeDef typeDef = typeRef.ResolveTypeDefThrow();
+				TypeDef typeDef = typeRef.ResolveTypeDefOrThrow();
 				if (typeDef.Module != module && context.Modules.Contains((ModuleDefMD)typeDef.Module)) {
 					service.AddReference(typeDef, new TypeRefReference(typeRef, typeDef));
 				}
@@ -51,9 +51,9 @@ namespace Confuser.Renamer.Analyzers {
 				if (memberRef.DeclaringType.TryGetArraySig() != null)
 					return;
 
-				TypeDef declType = memberRef.DeclaringType.ResolveTypeDefThrow();
+				TypeDef declType = memberRef.DeclaringType.ResolveTypeDefOrThrow();
 				if (declType.Module != module && context.Modules.Contains((ModuleDefMD)declType.Module)) {
-					var memberDef = (IDnlibDef)declType.ResolveThrow(memberRef);
+					var memberDef = (IDnlibDef)declType.ResolveOrThrow(memberRef);
 					service.AddReference(memberDef, new MemberRefReference(memberRef, memberDef));
 				}
 			}

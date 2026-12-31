@@ -1,5 +1,5 @@
 version: '{build}'
-image: Visual Studio 2017
+image: Visual Studio 2022
 configuration: Release
 platform: Any CPU
 skip_commits:
@@ -10,16 +10,19 @@ skip_commits:
 
 nuget:
   disable_publish_on_pr: true
-  
+
 install:
 - cmd: git submodule update --init --recursive
+- cmd: dotnet --info
 
-before_build:
-- cmd: msbuild Confuser2.sln /t:Restore /logger:"C:\Program Files\AppVeyor\BuildAgent\Appveyor.MSBuildLogger.dll"
+build_script:
+- cmd: dotnet build .\Confuser.CLI\Confuser.CLI.csproj -c Release -p:UseSharedCompilation=false
+- cmd: dotnet build .\UnitTest\Confuser.Testing\Confuser.Testing.csproj -c Release -p:UseSharedCompilation=false
+- cmd: dotnet build .\UnitTest\ProtectionMatrix\ProtectionMatrix.csproj -c Release -p:UseSharedCompilation=false
 
-build:
-  project: Confuser2.sln
-  verbosity: minimal
+test_script:
+- cmd: .\UnitTest\Confuser.Testing\bin\Release\Confuser.Testing.exe --self-test
+- cmd: .\UnitTest\ProtectionMatrix\bin\Release\ProtectionMatrix.exe --frameworks net48,net10.0 --app-types cli,dll,wpf,netstandard --jobs 4
 
 artifacts:
 - path: Release/bin

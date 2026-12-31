@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Confuser.Core;
 using Confuser.Renamer.BAML;
 using dnlib.DotNet;
@@ -26,7 +26,7 @@ namespace Confuser.Renamer.References {
 
 		public bool UpdateNameReference(ConfuserContext context, INameService service) {
 			string name = sig.ReflectionName;
-			string prefix = xmlnsCtx.GetPrefix(sig.ReflectionNamespace, sig.ToBasicTypeDefOrRef().ResolveTypeDefThrow().Module.Assembly);
+			string prefix = xmlnsCtx.GetPrefix(sig.ReflectionNamespace, sig.ToBasicTypeDefOrRef().ResolveTypeDefOrThrow().Module.Assembly);
 			if (!string.IsNullOrEmpty(prefix))
 				name = prefix + ":" + name;
 			if (indexer != null) {

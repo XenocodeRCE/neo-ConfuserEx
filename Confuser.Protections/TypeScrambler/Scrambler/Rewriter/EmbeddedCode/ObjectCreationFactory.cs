@@ -1,4 +1,4 @@
-﻿using dnlib.DotNet;
+using dnlib.DotNet;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -10,7 +10,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler.Rewriter.EmbeddedCode {
 
         public static void Import(ModuleDef mod) {
 
-            var curMod = ModuleDefMD.Load(typeof(ObjectCreationFactory).Module);
+            var curMod = ModuleDefMD.LoadUnsafe(typeof(ObjectCreationFactory).Module);
             
             var t = curMod.Find(typeof(ObjectCreationFactory).FullName, true);
             curMod.Types.Remove(t);

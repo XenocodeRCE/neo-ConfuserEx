@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -172,7 +172,7 @@ namespace Confuser.Core
             TypeDef bas = type;
             do
             {
-                bas = bas.BaseType.ResolveTypeDefThrow();
+                bas = bas.BaseType.ResolveTypeDefOrThrow();
                 if (bas.ReflectionFullName == baseType)
                     return true;
             } while (bas.BaseType != null && bas.BaseType.DefinitionAssembly.IsCorLib());
@@ -193,7 +193,7 @@ namespace Confuser.Core
             TypeDef bas = type;
             do
             {
-                bas = bas.BaseType.ResolveTypeDefThrow();
+                bas = bas.BaseType.ResolveTypeDefOrThrow();
                 if (bas.ReflectionFullName == baseType)
                     return true;
             } while (bas.BaseType != null);
@@ -219,7 +219,7 @@ namespace Confuser.Core
                 if (type.BaseType == null)
                     return false;
 
-                type = type.BaseType.ResolveTypeDefThrow();
+                type = type.BaseType.ResolveTypeDefOrThrow();
             } while (type != null);
             throw new UnreachableException();
         }
@@ -230,7 +230,7 @@ namespace Confuser.Core
         /// <param name="method">The method to resolve.</param>
         /// <returns>A <see cref="MethodDef" /> instance.</returns>
         /// <exception cref="MemberRefResolveException">The method couldn't be resolved.</exception>
-        public static MethodDef ResolveThrow(this IMethod method)
+        public static MethodDef ResolveOrThrow(this IMethod method)
         {
             var def = method as MethodDef;
             if (def != null)
@@ -238,9 +238,9 @@ namespace Confuser.Core
 
             var spec = method as MethodSpec;
             if (spec != null)
-                return spec.Method.ResolveThrow();
+                return spec.Method.ResolveOrThrow();
 
-            return ((MemberRef)method).ResolveMethodThrow();
+            return ((MemberRef)method).ResolveMethodOrThrow();
         }
 
         /// <summary>
@@ -249,13 +249,13 @@ namespace Confuser.Core
         /// <param name="field">The field to resolve.</param>
         /// <returns>A <see cref="FieldDef" /> instance.</returns>
         /// <exception cref="MemberRefResolveException">The method couldn't be resolved.</exception>
-        public static FieldDef ResolveThrow(this IField field)
+        public static FieldDef ResolveOrThrow(this IField field)
         {
             var def = field as FieldDef;
             if (def != null)
                 return def;
 
-            return ((MemberRef)field).ResolveFieldThrow();
+            return ((MemberRef)field).ResolveFieldOrThrow();
         }
 
         /// <summary>
@@ -540,97 +540,23 @@ namespace Confuser.Core
             }
             return false;
         }
+
+        /// <summary>
+        ///     Creates a reference to <c>System.Runtime.CompilerServices.RuntimeHelpers.InitializeArray</c>
+        ///     using the target module's corlib.
+        /// </summary>
+        /// <param name="module">The target module.</param>
+        /// <returns>The method reference.</returns>
+        public static IMethod GetInitializeArrayMethod(this ModuleDef module)
+        {
+            var corLib = module.CorLibTypes;
+            var runtimeHelpers = corLib.GetTypeRef("System.Runtime.CompilerServices", "RuntimeHelpers");
+            var arrayType = corLib.GetTypeRef("System", "Array").ToTypeSig();
+            var fieldHandleType = corLib.GetTypeRef("System", "RuntimeFieldHandle").ToTypeSig();
+            var signature = MethodSig.CreateStatic(corLib.Void, arrayType, fieldHandleType);
+            return new MemberRefUser(module, "InitializeArray", signature, runtimeHelpers);
+        }
     }
 
 
-    /// <summary>
-    ///     <see cref="Stream" /> wrapper of <see cref="IImageStream" />.
-    /// </summary>
-    public class ImageStream : Stream
-    {
-        /// <summary>
-        ///     Initializes a new instance of the <see cref="ImageStream" /> class.
-        /// </summary>
-        /// <param name="baseStream">The base stream.</param>
-        public ImageStream(IImageStream baseStream)
-        {
-            BaseStream = baseStream;
-        }
-
-        /// <summary>
-        ///     Gets the base stream of this instance.
-        /// </summary>
-        /// <value>The base stream.</value>
-        public IImageStream BaseStream { get; private set; }
-
-        /// <inheritdoc />
-        public override bool CanRead
-        {
-            get { return true; }
-        }
-
-        /// <inheritdoc />
-        public override bool CanSeek
-        {
-            get { return true; }
-        }
-
-        /// <inheritdoc />
-        public override bool CanWrite
-        {
-            get { return false; }
-        }
-
-        /// <inheritdoc />
-        public override long Length
-        {
-            get { return BaseStream.Length; }
-        }
-
-        /// <inheritdoc />
-        public override long Position
-        {
-            get { return BaseStream.Position; }
-            set { BaseStream.Position = value; }
-        }
-
-        /// <inheritdoc />
-        public override void Flush() { }
-
-        /// <inheritdoc />
-        public override int Read(byte[] buffer, int offset, int count)
-        {
-            return BaseStream.Read(buffer, offset, count);
-        }
-
-        /// <inheritdoc />
-        public override long Seek(long offset, SeekOrigin origin)
-        {
-            switch (origin)
-            {
-                case SeekOrigin.Begin:
-                    BaseStream.Position = offset;
-                    break;
-                case SeekOrigin.Current:
-                    BaseStream.Position += offset;
-                    break;
-                case SeekOrigin.End:
-                    BaseStream.Position = BaseStream.Length + offset;
-                    break;
-            }
-            return BaseStream.Position;
-        }
-
-        /// <inheritdoc />
-        public override void SetLength(long value)
-        {
-            throw new NotSupportedException();
-        }
-
-        /// <inheritdoc />
-        public override void Write(byte[] buffer, int offset, int count)
-        {
-            throw new NotSupportedException();
-        }
-    }
 }

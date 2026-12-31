@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFrameworks>net40;net45;net451;net452;net46;net461;net462;net47;net471;net472;net48;net481;net8.0-windows;net10.0-windows</TargetFrameworks>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>MatrixWpf</AssemblyName>
+    <RootNamespace>MatrixWpf</RootNamespace>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Shared\MatrixLogic.cs" Link="MatrixLogic.cs" />
+    <EmbeddedResource Include="matrix-data.txt">
+      <LogicalName>matrix-resource.txt</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>

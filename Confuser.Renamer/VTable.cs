@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using UnreachableException = Confuser.Core.UnreachableException;
 using System.Linq;
 using Confuser.Core;
 using dnlib.DotNet;
@@ -53,7 +54,7 @@ namespace Confuser.Renamer {
 		}
 
 		public override string ToString() {
-			return FullNameCreator.MethodFullName("", Name, MethodSig);
+			return FullNameFactory.MethodFullName("", Name, MethodSig);
 		}
 	}
 
@@ -146,7 +147,7 @@ namespace Confuser.Renamer {
 			VTableConstruction vTbl = new VTableConstruction();
 
 			// Inherits base type's slots
-			VTable baseVTbl = storage.GetVTable(typeDef.GetBaseTypeThrow());
+			VTable baseVTbl = storage.GetVTable(typeDef.GetBaseTypeOrThrow());
 			if (baseVTbl != null) {
 				Inherits(vTbl, baseVTbl);
 			}
@@ -201,7 +202,7 @@ namespace Confuser.Renamer {
 				foreach (var impl in method.Value.Overrides) {
 					Debug.Assert(impl.MethodBody == method.Value);
 
-					MethodDef targetMethod = impl.MethodDeclaration.ResolveThrow();
+					MethodDef targetMethod = impl.MethodDeclaration.ResolveOrThrow();
 					if (targetMethod.DeclaringType.IsInterface) {
 						var iface = impl.MethodDeclaration.DeclaringType.ToTypeSig();
 						CheckKeyExist(storage, vTbl.InterfaceSlots, iface, "MethodImpl Iface");
@@ -339,16 +340,16 @@ namespace Confuser.Renamer {
 			if (type is TypeDef)
 				return GetOrConstruct((TypeDef)type);
 			if (type is TypeRef)
-				return GetOrConstruct(((TypeRef)type).ResolveThrow());
+				return GetOrConstruct(((TypeRef)type).ResolveOrThrow());
 			if (type is TypeSpec) {
 				TypeSig sig = ((TypeSpec)type).TypeSig;
 				if (sig is TypeDefOrRefSig) {
-					TypeDef typeDef = ((TypeDefOrRefSig)sig).TypeDefOrRef.ResolveTypeDefThrow();
+					TypeDef typeDef = ((TypeDefOrRefSig)sig).TypeDefOrRef.ResolveTypeDefOrThrow();
 					return GetOrConstruct(typeDef);
 				}
 				if (sig is GenericInstSig) {
 					var genInst = (GenericInstSig)sig;
-					TypeDef openType = genInst.GenericType.TypeDefOrRef.ResolveTypeDefThrow();
+					TypeDef openType = genInst.GenericType.TypeDefOrRef.ResolveTypeDefOrThrow();
 					VTable vTable = GetOrConstruct(openType);
 
 					return ResolveGenericArgument(openType, genInst, vTable);

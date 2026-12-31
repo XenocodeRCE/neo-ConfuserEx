@@ -1,8 +1,8 @@
 ﻿using System.Reflection;
 
 [assembly: AssemblyProduct("ConfuserEx")]
-[assembly: AssemblyCompany("Ki")]
-[assembly: AssemblyCopyright("Copyright (C) Ki 2014")]
+[assembly: AssemblyCompany("XenocodeRCE")]
+[assembly: AssemblyCopyright("Copyright (C) Ki 2014 - XenocodeRCE 2026")]
 
 #if DEBUG
 

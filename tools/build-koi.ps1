@@ -1,11 +1,15 @@
 param(
     [string]$Configuration = "Debug",
-    [string]$KoiRoot = "D:\dev\confuser-lab\src\KoiVM",
-    [string]$MsBuild = "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\amd64\MSBuild.exe",
-    [string]$TargetFrameworkRoot = "D:\dev\confuser-lab\tooling\reference-assemblies"
+    [string]$KoiRoot = "..\KoiVM",
+    [string]$MsBuild = "msbuild",
+    [string]$TargetFrameworkRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+# KoiVM is an external legacy repository: it still builds with MSBuild (Visual Studio).
+if (-not [System.IO.Path]::IsPathRooted($KoiRoot)) { $KoiRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $KoiRoot)) }
+
 Push-Location $KoiRoot
 
 try {
@@ -30,11 +34,12 @@ try {
     Write-Host "[1/2] Building ConfuserEx dependencies..."
     foreach ($dep in $deps) {
         Write-Host "  $($dep.Name)..."
-        & $MsBuild $dep.Path `
-            /t:Build /p:Configuration=$Configuration /p:Platform=AnyCPU `
-            /p:SolutionDir=$solutionDir `
-            "/p:TargetFrameworkRootPath=$TargetFrameworkRoot" `
-            /v:minimal
+        $arguments = @(
+            $dep.Path, "/t:Build", "/p:Configuration=$Configuration", "/p:Platform=AnyCPU",
+            "/p:SolutionDir=$solutionDir", "/v:minimal"
+        )
+        if ($TargetFrameworkRoot) { $arguments += "/p:TargetFrameworkRootPath=$TargetFrameworkRoot" }
+        & $MsBuild @arguments
         if ($LASTEXITCODE -ne 0) {
             throw "Build failed: $($dep.Name)"
         }
@@ -51,11 +56,12 @@ try {
     Write-Host "[2/2] Building KoiVM projects..."
     foreach ($proj in $koiProjects) {
         Write-Host "  $($proj.Name)..."
-        & $MsBuild $proj.Path `
-            /t:Build /p:Configuration=$Configuration /p:Platform=AnyCPU `
-            /p:SolutionDir=$solutionDir `
-            "/p:TargetFrameworkRootPath=$TargetFrameworkRoot" `
-            /v:minimal
+        $arguments = @(
+            $proj.Path, "/t:Build", "/p:Configuration=$Configuration", "/p:Platform=AnyCPU",
+            "/p:SolutionDir=$solutionDir", "/v:minimal"
+        )
+        if ($TargetFrameworkRoot) { $arguments += "/p:TargetFrameworkRootPath=$TargetFrameworkRoot" }
+        & $MsBuild @arguments
         if ($LASTEXITCODE -ne 0) {
             throw "Build failed: $($proj.Name)"
         }

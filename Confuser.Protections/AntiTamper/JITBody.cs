@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -47,12 +47,16 @@ namespace Confuser.Protections.AntiTamper {
 			return GetFileLength();
 		}
 
-		public void WriteTo(BinaryWriter writer) {
-			writer.Write((uint)(Body.Length >> 2));
-			writer.Write(Body);
+		public uint CalculateAlignment() {
+			return 0;
 		}
 
-		public void Serialize(uint token, uint key, byte[] fieldLayout) {
+		public void WriteTo(DataWriter writer) {
+			writer.WriteUInt32((uint)(Body.Length >> 2));
+			writer.WriteBytes(Body);
+		}
+
+		public void Serialize(uint id, uint key, byte[] fieldLayout) {
 			using (var ms = new MemoryStream()) {
 				var writer = new BinaryWriter(ms);
 				foreach (byte i in fieldLayout)
@@ -78,21 +82,12 @@ namespace Confuser.Protections.AntiTamper {
 					}
 
 				writer.Write(ILCode);
-				writer.Write(LocalVars);
-				foreach (JITEHClause clause in EHs) {
-					writer.Write(clause.Flags);
-					writer.Write(clause.TryOffset);
-					writer.Write(clause.TryLength);
-					writer.Write(clause.HandlerOffset);
-					writer.Write(clause.HandlerLength);
-					writer.Write(clause.ClassTokenOrFilterOffset);
-				}
-				writer.WriteZeros(4 - ((int)ms.Length & 3)); // pad to 4 bytes
+				writer.Write(new byte[4 - ((int)ms.Length & 3)]); // pad to 4 bytes
 				Body = ms.ToArray();
 			}
 			Debug.Assert(Body.Length % 4 == 0);
-			// encrypt body
-			uint state = token * key;
+
+			uint state = (id + 1) * key;
 			uint counter = state;
 			for (uint i = 0; i < Body.Length; i += 4) {
 				uint data = Body[i] | (uint)(Body[i + 1] << 8) | (uint)(Body[i + 2] << 16) | (uint)(Body[i + 3] << 24);
@@ -110,9 +105,9 @@ namespace Confuser.Protections.AntiTamper {
 		readonly CilBody body;
 		readonly JITMethodBody jitBody;
 		readonly bool keepMaxStack;
-		readonly MetaData metadata;
+		readonly Metadata metadata;
 
-		public JITMethodBodyWriter(MetaData md, CilBody body, JITMethodBody jitBody, uint mulSeed, bool keepMaxStack) :
+		public JITMethodBodyWriter(Metadata md, CilBody body, JITMethodBody jitBody, uint mulSeed, bool keepMaxStack) :
 			base(body.Instructions, body.ExceptionHandlers) {
 			metadata = md;
 			this.body = body;
@@ -136,73 +131,52 @@ namespace Confuser.Protections.AntiTamper {
 			else
 				jitBody.LocalVars = new byte[0];
 
-			using (var ms = new MemoryStream()) {
-				uint _codeSize = WriteInstructions(new BinaryWriter(ms));
-				Debug.Assert(codeSize == _codeSize);
-				jitBody.ILCode = ms.ToArray();
-			}
-
+			var code = new byte[codeSize];
+			var codeWriter = new ArrayWriter(code);
+			uint _codeSize = WriteInstructions(ref codeWriter);
+			Debug.Assert(codeSize == _codeSize);
+			jitBody.ILCode = code;
 			jitBody.EHs = new JITEHClause[exceptionHandlers.Count];
-			if (exceptionHandlers.Count > 0) {
-				jitBody.Options |= 8;
-				for (int i = 0; i < exceptionHandlers.Count; i++) {
-					ExceptionHandler eh = exceptionHandlers[i];
-					jitBody.EHs[i].Flags = (uint)eh.HandlerType;
-
-					uint tryStart = GetOffset(eh.TryStart);
-					uint tryEnd = GetOffset(eh.TryEnd);
-					jitBody.EHs[i].TryOffset = tryStart;
-					jitBody.EHs[i].TryLength = tryEnd - tryStart;
-
-					uint handlerStart = GetOffset(eh.HandlerStart);
-					uint handlerEnd = GetOffset(eh.HandlerEnd);
-					jitBody.EHs[i].HandlerOffset = handlerStart;
-					jitBody.EHs[i].HandlerLength = handlerEnd - handlerStart;
-
-					if (eh.HandlerType == ExceptionHandlerType.Catch) {
-						uint token = metadata.GetToken(eh.CatchType).Raw;
-						if ((token & 0xff000000) == 0x1b000000)
-							jitBody.Options |= 0x80;
-
-						jitBody.EHs[i].ClassTokenOrFilterOffset = token;
-					}
-					else if (eh.HandlerType == ExceptionHandlerType.Filter) {
-						jitBody.EHs[i].ClassTokenOrFilterOffset = GetOffset(eh.FilterStart);
-					}
-				}
-			}
 		}
 
-		protected override void WriteInlineField(BinaryWriter writer, Instruction instr) {
-			writer.Write(metadata.GetToken(instr.Operand).Raw);
+		public uint GetInstructionOffset(Instruction instr, uint codeSize) {
+			if (instr == null)
+				return codeSize;
+			return GetOffset(instr);
 		}
 
-		protected override void WriteInlineMethod(BinaryWriter writer, Instruction instr) {
-			writer.Write(metadata.GetToken(instr.Operand).Raw);
+		protected override void WriteInlineField(ref ArrayWriter writer, Instruction instr) {
+			writer.WriteUInt32(metadata.GetToken(instr.Operand).Raw);
 		}
 
-		protected override void WriteInlineSig(BinaryWriter writer, Instruction instr) {
-			writer.Write(metadata.GetToken(instr.Operand).Raw);
+		protected override void WriteInlineMethod(ref ArrayWriter writer, Instruction instr) {
+			writer.WriteUInt32(metadata.GetToken(instr.Operand).Raw);
 		}
 
-		protected override void WriteInlineString(BinaryWriter writer, Instruction instr) {
-			writer.Write(metadata.GetToken(instr.Operand).Raw);
+		protected override void WriteInlineSig(ref ArrayWriter writer, Instruction instr) {
+			writer.WriteUInt32(metadata.GetToken(instr.Operand).Raw);
 		}
 
-		protected override void WriteInlineTok(BinaryWriter writer, Instruction instr) {
-			writer.Write(metadata.GetToken(instr.Operand).Raw);
+		protected override void WriteInlineString(ref ArrayWriter writer, Instruction instr) {
+			writer.WriteUInt32(metadata.GetToken(instr.Operand).Raw);
 		}
 
-		protected override void WriteInlineType(BinaryWriter writer, Instruction instr) {
-			writer.Write(metadata.GetToken(instr.Operand).Raw);
+		protected override void WriteInlineTok(ref ArrayWriter writer, Instruction instr) {
+			writer.WriteUInt32(metadata.GetToken(instr.Operand).Raw);
+		}
+
+		protected override void WriteInlineType(ref ArrayWriter writer, Instruction instr) {
+			writer.WriteUInt32(metadata.GetToken(instr.Operand).Raw);
 		}
 	}
 
 	internal class JITBodyIndex : IChunk {
 		readonly Dictionary<uint, JITMethodBody> bodies;
 
-		public JITBodyIndex(IEnumerable<uint> tokens) {
-			bodies = tokens.ToDictionary(token => token, token => (JITMethodBody)null);
+		public JITBodyIndex(int count) {
+			bodies = new Dictionary<uint, JITMethodBody>(count);
+			for (int i = 0; i < count; i++)
+				bodies[(uint)i] = null;
 		}
 
 		public FileOffset FileOffset { get; set; }
@@ -222,20 +196,24 @@ namespace Confuser.Protections.AntiTamper {
 			return GetFileLength();
 		}
 
-		public void WriteTo(BinaryWriter writer) {
+		public uint CalculateAlignment() {
+			return 0;
+		}
+
+		public void WriteTo(DataWriter writer) {
 			uint length = GetFileLength() - 4; // minus length field
-			writer.Write((uint)bodies.Count);
+			writer.WriteUInt32((uint)bodies.Count);
 			foreach (var entry in bodies.OrderBy(entry => entry.Key)) {
-				writer.Write(entry.Key);
+				writer.WriteUInt32(entry.Key);
 				Debug.Assert(entry.Value != null);
 				Debug.Assert((length + entry.Value.Offset) % 4 == 0);
-				writer.Write((length + entry.Value.Offset) >> 2);
+				writer.WriteUInt32((length + entry.Value.Offset) >> 2);
 			}
 		}
 
-		public void Add(uint token, JITMethodBody body) {
-			Debug.Assert(bodies.ContainsKey(token));
-			bodies[token] = body;
+		public void Add(uint id, JITMethodBody body) {
+			Debug.Assert(bodies.ContainsKey(id));
+			bodies[id] = body;
 		}
 
 		public void PopulateSection(PESection section) {

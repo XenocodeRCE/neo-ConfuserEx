@@ -108,7 +108,7 @@ namespace Confuser.Renamer.Analyzers {
 			if (wpfResInfo == null)
 				return;
 
-			foreach (EmbeddedResource res in module.Resources.OfType<EmbeddedResource>()) {
+			foreach (EmbeddedResource res in module.Resources.OfType<EmbeddedResource>().ToList()) {
 				Dictionary<string, BamlDocument> resInfo;
 
 				if (!wpfResInfo.TryGetValue(res.Name, out resInfo))
@@ -117,30 +117,33 @@ namespace Confuser.Renamer.Analyzers {
 				var stream = new MemoryStream();
 				var writer = new ResourceWriter(stream);
 
-				res.Data.Position = 0;
-				var reader = new ResourceReader(new ImageStream(res.Data));
-				IDictionaryEnumerator enumerator = reader.GetEnumerator();
-				while (enumerator.MoveNext()) {
-					var name = (string)enumerator.Key;
-					string typeName;
-					byte[] data;
-					reader.GetResourceData(name, out typeName, out data);
+				var resData = res.CreateReader().ToArray();
+				using (var reader = new ResourceReader(new MemoryStream(resData))) {
+					IDictionaryEnumerator enumerator = reader.GetEnumerator();
+					while (enumerator.MoveNext()) {
+						var name = (string)enumerator.Key;
+						string typeName;
+						byte[] data;
+						reader.GetResourceData(name, out typeName, out data);
 
-					BamlDocument document;
-					if (resInfo.TryGetValue(name, out document)) {
-						var docStream = new MemoryStream();
-						docStream.Position = 4;
-						BamlWriter.WriteDocument(document, docStream);
-						docStream.Position = 0;
-						docStream.Write(BitConverter.GetBytes((int)docStream.Length - 4), 0, 4);
-						data = docStream.ToArray();
-						name = document.DocumentName;
+						BamlDocument document;
+						if (resInfo.TryGetValue(name, out document)) {
+							var docStream = new MemoryStream();
+							docStream.Position = 4;
+							BamlWriter.WriteDocument(document, docStream);
+							docStream.Position = 0;
+							docStream.Write(BitConverter.GetBytes((int)docStream.Length - 4), 0, 4);
+							data = docStream.ToArray();
+							name = document.DocumentName;
+						}
+
+						writer.AddResourceData(name, typeName, data);
 					}
-
-					writer.AddResourceData(name, typeName, data);
 				}
 				writer.Generate();
-				res.Data = MemoryImageStream.Create(stream.ToArray());
+				int resIndex = module.Resources.IndexOfEmbeddedResource(res.Name);
+				if (resIndex >= 0)
+					module.Resources[resIndex] = new EmbeddedResource(res.Name, stream.ToArray(), res.Attributes);
 			}
 		}
 
@@ -315,20 +318,21 @@ namespace Confuser.Renamer.Analyzers {
 
 				var resInfo = new Dictionary<string, BamlDocument>();
 
-				res.Data.Position = 0;
-				var reader = new ResourceReader(new ImageStream(res.Data));
-				IDictionaryEnumerator enumerator = reader.GetEnumerator();
-				while (enumerator.MoveNext()) {
-					var name = (string)enumerator.Key;
-					if (!name.EndsWith(".baml"))
-						continue;
+				var resData = res.CreateReader().ToArray();
+				using (var reader = new ResourceReader(new MemoryStream(resData))) {
+					IDictionaryEnumerator enumerator = reader.GetEnumerator();
+					while (enumerator.MoveNext()) {
+						var name = (string)enumerator.Key;
+						if (!name.EndsWith(".baml"))
+							continue;
 
-					string typeName;
-					byte[] data;
-					reader.GetResourceData(name, out typeName, out data);
-					BamlDocument document = analyzer.Analyze(module, name, data);
-					document.DocumentName = name;
-					resInfo.Add(name, document);
+						string typeName;
+						byte[] data;
+						reader.GetResourceData(name, out typeName, out data);
+						BamlDocument document = analyzer.Analyze(module, name, data);
+						document.DocumentName = name;
+						resInfo.Add(name, document);
+					}
 				}
 
 				if (resInfo.Count > 0)

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using Confuser.Core;
 using dnlib.DotNet;
@@ -22,7 +22,7 @@ namespace Confuser.Renamer.References {
 				var typeRefs = methodRef.MethodSig.Params.SelectMany(param => param.FindTypeRefs()).ToList();
 				typeRefs.AddRange(methodRef.MethodSig.RetType.FindTypeRefs());
 				foreach (var typeRef in typeRefs) {
-					var def = typeRef.ResolveTypeDefThrow();
+					var def = typeRef.ResolveTypeDefOrThrow();
 					if (def.Module != module && context.Modules.Contains((ModuleDefMD)def.Module))
 						service.AddReference(def, new TypeRefReference((TypeRef)typeRef, def));
 				}

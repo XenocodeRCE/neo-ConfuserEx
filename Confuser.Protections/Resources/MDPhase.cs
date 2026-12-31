@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -9,6 +9,7 @@ using Confuser.Core.Services;
 using Confuser.Renamer;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
+using dnlib.DotNet.MD;
 using dnlib.DotNet.Writer;
 
 namespace Confuser.Protections.Resources {
@@ -116,9 +117,13 @@ namespace Confuser.Protections.Resources {
 				Debug.Assert(buffIndex == compressedBuff.Length);
 				var size = (uint)encryptedBuffer.Length;
 
-				TablesHeap tblHeap = writer.MetaData.TablesHeap;
-				tblHeap.ClassLayoutTable[writer.MetaData.GetClassLayoutRid(ctx.DataType)].ClassSize = size;
-				tblHeap.FieldTable[writer.MetaData.GetRid(ctx.DataField)].Flags |= (ushort)FieldAttributes.HasFieldRVA;
+				TablesHeap tblHeap = writer.Metadata.TablesHeap;
+				uint classLayoutRid = writer.Metadata.GetClassLayoutRid(ctx.DataType);
+				var classLayoutRow = tblHeap.ClassLayoutTable[classLayoutRid];
+				tblHeap.ClassLayoutTable[classLayoutRid] = new RawClassLayoutRow(classLayoutRow.PackingSize, size, classLayoutRow.Parent);
+				uint fieldRid = writer.Metadata.GetRid(ctx.DataField);
+				var fieldRow = tblHeap.FieldTable[fieldRid];
+				tblHeap.FieldTable[fieldRid] = new RawFieldRow((ushort)(fieldRow.Flags | (ushort)FieldAttributes.HasFieldRVA), fieldRow.Name, fieldRow.Signature);
 				encryptedResource = writer.Constants.Add(new ByteArrayChunk(encryptedBuffer), 8);
 
 				// inject key values
@@ -127,8 +132,10 @@ namespace Confuser.Protections.Resources {
 				                          new[] { (int)(size / 4), (int)(keySeed) });
 			}
 			else if (e.WriterEvent == ModuleWriterEvent.EndCalculateRvasAndFileOffsets) {
-				TablesHeap tblHeap = writer.MetaData.TablesHeap;
-				tblHeap.FieldRVATable[writer.MetaData.GetFieldRVARid(ctx.DataField)].RVA = (uint)encryptedResource.RVA;
+				TablesHeap tblHeap = writer.Metadata.TablesHeap;
+				uint rvaRid = writer.Metadata.GetFieldRVARid(ctx.DataField);
+				var rvaRow = tblHeap.FieldRVATable[rvaRid];
+				tblHeap.FieldRVATable[rvaRid] = new RawFieldRVARow((uint)encryptedResource.RVA, rvaRow.Field);
 			}
 		}
 	}

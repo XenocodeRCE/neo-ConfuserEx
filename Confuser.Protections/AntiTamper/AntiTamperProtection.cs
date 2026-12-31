@@ -65,7 +65,20 @@ namespace Confuser.Protections {
 				if (!parameters.Targets.Any())
 					return;
 
-				Mode mode = parameters.GetParameter(context, context.CurrentModule, "mode", Mode.Anti);
+				Mode mode;
+				Mode? configuredMode = parameters.GetParameter<Mode?>(context, context.CurrentModule, "mode", null);
+				if (configuredMode.HasValue) {
+					mode = configuredMode.Value;
+				}
+				else if (context.CurrentModule.Kind == ModuleKind.Dll && context.CurrentModule.IsClr20) {
+					// CLR 2.0 JITs callers (and peeks at callee method headers) before running
+					// the module initializer, so section-encrypting modes cannot decrypt methods
+					// in time for CLR 2.x libraries. The JIT hook mode works on these targets.
+					mode = Mode.JIT;
+				}
+				else {
+					mode = Mode.Anti;
+				}
 				IModeHandler modeHandler;
 				switch (mode) {
 					case Mode.Normal:

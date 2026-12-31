@@ -1,7 +1,9 @@
 param(
-    [string]$ArtifactsRoot = "D:\dev\confuser-lab\artifacts",
+    [string]$ArtifactsRoot = "",
     [hashtable]$Results = @{}
 )
+
+if ([string]::IsNullOrEmpty($ArtifactsRoot)) { $ArtifactsRoot = Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")).Path "artifacts\ci" }
 
 $ErrorActionPreference = "Stop"
 $failed = 0

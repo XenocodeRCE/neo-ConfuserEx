@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -13,7 +13,7 @@ namespace Confuser.Protections.ReferenceProxy {
 		public abstract void Finalize(RPContext ctx);
 
 		static ITypeDefOrRef Import(RPContext ctx, TypeDef typeDef) {
-			ITypeDefOrRef retTypeRef = new Importer(ctx.Module, ImporterOptions.TryToUseTypeDefs).Import(typeDef);
+			ITypeDefOrRef retTypeRef = new Importer(ctx.Module, ImporterOptions.TryToUseTypeDefs | ImporterOptions.TryToUseExistingAssemblyRefs).Import(typeDef);
 			if (typeDef.Module != ctx.Module && ctx.Context.Modules.Contains((ModuleDefMD)typeDef.Module))
 				ctx.Name.AddReference(typeDef, new TypeRefReference((TypeRef)retTypeRef, typeDef));
 			return retTypeRef;
@@ -34,7 +34,7 @@ namespace Confuser.Protections.ReferenceProxy {
 				if (ctx.TypeErasure) // newobj will not be used with value types
 					retType = module.CorLibTypes.Object;
 				else {
-					TypeDef declType = method.DeclaringType.ResolveTypeDefThrow();
+					TypeDef declType = method.DeclaringType.ResolveTypeDefOrThrow();
 					retType = Import(ctx, declType).ToTypeSig();
 				}
 				return MethodSig.CreateStatic(retType, paramTypes);
@@ -46,7 +46,7 @@ namespace Confuser.Protections.ReferenceProxy {
 					return type;
 				});
 				if (method.MethodSig.HasThis && !method.MethodSig.ExplicitThis) {
-					TypeDef declType = method.DeclaringType.ResolveTypeDefThrow();
+					TypeDef declType = method.DeclaringType.ResolveTypeDefOrThrow();
 					if (ctx.TypeErasure && !declType.IsValueType)
 						paramTypes = new[] { module.CorLibTypes.Object }.Concat(paramTypes);
 					else

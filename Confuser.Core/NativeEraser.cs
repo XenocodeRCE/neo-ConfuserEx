@@ -58,15 +58,12 @@ namespace Confuser.Core {
 				return;
 
 			var sections = new List<Tuple<uint, uint, byte[]>>();
-			var s = new MemoryStream();
 			foreach (var origSect in writer.OrigSections) {
 				var oldChunk = origSect.Chunk;
 				var sectHdr = origSect.PESection;
 
-				s.SetLength(0);
-				oldChunk.WriteTo(new BinaryWriter(s));
-				var buf = s.ToArray();
-				var newChunk = new BinaryReaderChunk(MemoryImageStream.Create(buf), oldChunk.GetVirtualSize());
+				var buf = oldChunk.CreateReader().ToArray();
+				var newChunk = new DataReaderChunk(ByteArrayDataReaderFactory.CreateReader(buf), oldChunk.GetVirtualSize());
 				newChunk.SetOffset(oldChunk.FileOffset, oldChunk.RVA);
 
 				origSect.Chunk = newChunk;
@@ -77,11 +74,12 @@ namespace Confuser.Core {
 					buf));
 			}
 
-			var md = module.MetaData;
+			var md = module.Metadata;
 
 			var row = md.TablesStream.MethodTable.Rows;
 			for (uint i = 1; i <= row; i++) {
-				var method = md.TablesStream.ReadMethodRow(i);
+				if (!md.TablesStream.TryReadMethodRow(i, out var method))
+					continue;
 				var codeType = ((MethodImplAttributes)method.ImplFlags & MethodImplAttributes.CodeTypeMask);
 				if (codeType == MethodImplAttributes.IL)
 					Erase(sections, (uint)md.PEImage.ToFileOffset((RVA)method.RVA));
@@ -92,7 +90,7 @@ namespace Confuser.Core {
 				Erase(sections, (uint)res.StartOffset, res.Size);
 
 			Erase(sections, md.ImageCor20Header);
-			Erase(sections, md.MetaDataHeader);
+			Erase(sections, md.MetadataHeader);
 			foreach (var stream in md.AllStreams)
 				Erase(sections, stream);
 		}

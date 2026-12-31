@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -85,11 +85,11 @@ namespace Confuser.Core {
 
 			bool ok = false;
 			try {
-				var asmResolver = new AssemblyResolver();
+				var asmResolver = new ConfuserAssemblyResolver();
 				asmResolver.EnableTypeDefCache = true;
 				asmResolver.DefaultModuleContext = new ModuleContext(asmResolver);
 				context.Resolver = asmResolver;
-				context.BaseDirectory = Path.Combine(Environment.CurrentDirectory, parameters.Project.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar) + "." + Path.DirectorySeparatorChar);
+				context.BaseDirectory = Path.Combine(Environment.CurrentDirectory, parameters.Project.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
 				context.OutputDirectory = Path.Combine(parameters.Project.BaseDirectory, parameters.Project.OutputDirectory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar);
 				foreach (string probePath in parameters.Project.ProbePaths)
 					asmResolver.PostSearchPaths.Insert(0, Path.Combine(context.BaseDirectory, probePath));
@@ -260,11 +260,19 @@ namespace Confuser.Core {
 		}
 
 		static void Inspection(ConfuserContext context) {
+			var frameworkResolver = context.Resolver as ConfuserAssemblyResolver;
+			foreach (var module in context.Modules) {
+				var framework = frameworkResolver != null
+					? frameworkResolver.GetTargetFramework(module)
+					: TargetFrameworkInfo.FromModule(module);
+				context.Logger.InfoFormat("[{0}] Target framework: {1}", module.Name, framework.DisplayName);
+			}
+
 			context.Logger.Info("Resolving dependencies...");
 			foreach (var dependency in context.Modules
 			                                  .SelectMany(module => module.GetAssemblyRefs().Select(asmRef => Tuple.Create(asmRef, module)))) {
 				try {
-					AssemblyDef assembly = context.Resolver.ResolveThrow(dependency.Item1, dependency.Item2);
+					AssemblyDef assembly = context.Resolver.ResolveOrThrow(dependency.Item1, dependency.Item2);
 				}
 				catch (AssemblyResolveException ex) {
 					context.Logger.ErrorException("Failed to resolve dependency of '" + dependency.Item2.Name + "'.", ex);
@@ -328,7 +336,7 @@ namespace Confuser.Core {
 		}
 
 		static void CopyPEHeaders(PEHeadersOptions writerOptions, ModuleDefMD module) {
-			var image = module.MetaData.PEImage;
+			var image = module.Metadata.PEImage;
 			writerOptions.MajorImageVersion = image.ImageNTHeaders.OptionalHeader.MajorImageVersion;
 			writerOptions.MajorLinkerVersion = image.ImageNTHeaders.OptionalHeader.MajorLinkerVersion;
 			writerOptions.MajorOperatingSystemVersion = image.ImageNTHeaders.OptionalHeader.MajorOperatingSystemVersion;
@@ -344,7 +352,10 @@ namespace Confuser.Core {
 
 			context.CurrentModuleWriterListener = new ModuleWriterListener();
 			context.CurrentModuleWriterListener.OnWriterEvent += (sender, e) => context.CheckCancellation();
-			context.CurrentModuleWriterOptions = new ModuleWriterOptions(context.CurrentModule, context.CurrentModuleWriterListener);
+			var writerOptions = new ModuleWriterOptions(context.CurrentModule);
+			var writerListener = context.CurrentModuleWriterListener;
+			writerOptions.WriterEvent += (sender, e) => writerListener.Raise(e.Writer, e.Event);
+			context.CurrentModuleWriterOptions = writerOptions;
 			CopyPEHeaders(context.CurrentModuleWriterOptions.PEHeadersOptions, context.CurrentModule);
 
 			if (!context.CurrentModule.IsILOnly || context.CurrentModule.VTableFixups != null)
@@ -450,11 +461,19 @@ namespace Confuser.Core {
 				context.Logger.InfoFormat("{0} {1}", Version, Copyright);
 
 				Type mono = Type.GetType("Mono.Runtime");
+				string runtimeName;
+				if (mono != null)
+					runtimeName = (string)mono.GetMethod("GetDisplayName", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null);
+				else {
+#if NETCOREAPP
+					runtimeName = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
+#else
+					runtimeName = ".NET Framework v" + Environment.Version;
+#endif
+				}
 				context.Logger.InfoFormat("Running on {0}, {1}, {2} bits",
 				                          Environment.OSVersion,
-				                          mono == null ?
-					                          ".NET Framework v" + Environment.Version :
-					                          mono.GetMethod("GetDisplayName", BindingFlags.NonPublic | BindingFlags.Static).Invoke(null, null),
+				                          runtimeName,
 				                          IntPtr.Size * 8);
 			}
 		}

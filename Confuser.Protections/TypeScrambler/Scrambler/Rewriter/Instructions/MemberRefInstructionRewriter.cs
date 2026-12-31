@@ -1,4 +1,4 @@
-﻿using dnlib.DotNet;
+using dnlib.DotNet;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -13,7 +13,7 @@ namespace Confuser.Protections.TypeScramble.Scrambler.Rewriter.Instructions {
 
         MethodInfo[] CreationFactoryMethods;
         public MemberRefInstructionRewriter() {
-            ModuleDefMD md = ModuleDefMD.Load(typeof(EmbeddedCode.ObjectCreationFactory).Module);
+            ModuleDefMD md = ModuleDefMD.LoadUnsafe(typeof(EmbeddedCode.ObjectCreationFactory).Module);
             
             
             MethodInfo[] tMethods = typeof(EmbeddedCode.ObjectCreationFactory).GetMethods(BindingFlags.Static | BindingFlags.Public);

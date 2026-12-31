@@ -53,16 +53,19 @@ namespace Confuser.Renamer {
 
 					if (parameters.GetParameter(context, def, "renPdb", false) && method.HasBody) {
 						foreach (var instr in method.Body.Instructions) {
-							if (instr.SequencePoint != null && !pdbDocs.Contains(instr.SequencePoint.Document.Url)) {
-								instr.SequencePoint.Document.Url = service.ObfuscateName(instr.SequencePoint.Document.Url, mode);
-								pdbDocs.Add(instr.SequencePoint.Document.Url);
+							var seqPoint = method.Body.GetSequencePoint(instr);
+							if (seqPoint != null && !pdbDocs.Contains(seqPoint.Document.Url)) {
+								seqPoint.Document.Url = service.ObfuscateName(seqPoint.Document.Url, mode);
+								pdbDocs.Add(seqPoint.Document.Url);
 							}
 						}
 						foreach (var local in method.Body.Variables) {
 							if (!string.IsNullOrEmpty(local.Name))
 								local.Name = service.ObfuscateName(local.Name, mode);
 						}
-						method.Body.Scope = null;
+						var pdbMethod = method.Body.PdbMethod;
+						if (pdbMethod != null)
+							pdbMethod.Scope = null;
 					}
 				}
 

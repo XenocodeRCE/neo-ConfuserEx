@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using dnlib.DotNet;
@@ -60,9 +60,9 @@ namespace Confuser.Core.Helpers {
 		static TypeDef PopulateContext(TypeDef typeDef, InjectContext ctx) {
 			TypeDef ret;
 			IDnlibDef existing;
-			if (!ctx.Map.TryGetValue(typeDef, out existing)) {
+			if (!ctx.DefMap.TryGetValue(typeDef, out existing)) {
 				ret = Clone(typeDef);
-				ctx.Map[typeDef] = ret;
+				ctx.DefMap[typeDef] = ret;
 			}
 			else
 				ret = (TypeDef)existing;
@@ -71,10 +71,10 @@ namespace Confuser.Core.Helpers {
 				ret.NestedTypes.Add(PopulateContext(nestedType, ctx));
 
 			foreach (MethodDef method in typeDef.Methods)
-				ret.Methods.Add((MethodDef)(ctx.Map[method] = Clone(method)));
+				ret.Methods.Add((MethodDef)(ctx.DefMap[method] = Clone(method)));
 
 			foreach (FieldDef field in typeDef.Fields)
-				ret.Fields.Add((FieldDef)(ctx.Map[field] = Clone(field)));
+				ret.Fields.Add((FieldDef)(ctx.DefMap[field] = Clone(field)));
 
 			return ret;
 		}
@@ -85,12 +85,15 @@ namespace Confuser.Core.Helpers {
 		/// <param name="typeDef">The origin TypeDef.</param>
 		/// <param name="ctx">The injection context.</param>
 		static void CopyTypeDef(TypeDef typeDef, InjectContext ctx) {
-			var newTypeDef = (TypeDef)ctx.Map[typeDef];
+			var newTypeDef = (TypeDef)ctx.DefMap[typeDef];
 
 			newTypeDef.BaseType = (ITypeDefOrRef)ctx.Importer.Import(typeDef.BaseType);
 
 			foreach (InterfaceImpl iface in typeDef.Interfaces)
 				newTypeDef.Interfaces.Add(new InterfaceImplUser((ITypeDefOrRef)ctx.Importer.Import(iface.Interface)));
+
+			foreach (CustomAttribute ca in typeDef.CustomAttributes)
+				newTypeDef.CustomAttributes.Add(CopyCustomAttribute(ca, ctx));
 		}
 
 		/// <summary>
@@ -99,16 +102,16 @@ namespace Confuser.Core.Helpers {
 		/// <param name="methodDef">The origin MethodDef.</param>
 		/// <param name="ctx">The injection context.</param>
 		static void CopyMethodDef(MethodDef methodDef, InjectContext ctx) {
-			var newMethodDef = (MethodDef)ctx.Map[methodDef];
+			var newMethodDef = (MethodDef)ctx.DefMap[methodDef];
 
-			newMethodDef.Signature = ctx.Importer.Import(methodDef.Signature);
+			newMethodDef.MethodSig = ctx.Importer.Import(methodDef.MethodSig);
 			newMethodDef.Parameters.UpdateParameterTypes();
 
 			if (methodDef.ImplMap != null)
 				newMethodDef.ImplMap = new ImplMapUser(new ModuleRefUser(ctx.TargetModule, methodDef.ImplMap.Module.Name), methodDef.ImplMap.Name, methodDef.ImplMap.Attributes);
 
 			foreach (CustomAttribute ca in methodDef.CustomAttributes)
-				newMethodDef.CustomAttributes.Add(new CustomAttribute((ICustomAttributeType)ctx.Importer.Import(ca.Constructor)));
+				newMethodDef.CustomAttributes.Add(CopyCustomAttribute(ca, ctx));
 
 			if (methodDef.HasBody) {
 				newMethodDef.Body = new CilBody(methodDef.Body.InitLocals, new List<Instruction>(), new List<ExceptionHandler>(), new List<Local>());
@@ -120,14 +123,13 @@ namespace Confuser.Core.Helpers {
 					var newLocal = new Local(ctx.Importer.Import(local.Type));
 					newMethodDef.Body.Variables.Add(newLocal);
 					newLocal.Name = local.Name;
-					newLocal.PdbAttributes = local.PdbAttributes;
+					newLocal.Attributes = local.Attributes;
 
 					bodyMap[local] = newLocal;
 				}
 
 				foreach (Instruction instr in methodDef.Body.Instructions) {
 					var newInstr = new Instruction(instr.OpCode, instr.Operand);
-					newInstr.SequencePoint = instr.SequencePoint;
 
 					if (newInstr.Operand is IType)
 						newInstr.Operand = ctx.Importer.Import((IType)newInstr.Operand);
@@ -139,6 +141,9 @@ namespace Confuser.Core.Helpers {
 						newInstr.Operand = ctx.Importer.Import((IField)newInstr.Operand);
 
 					newMethodDef.Body.Instructions.Add(newInstr);
+					var seqPoint = methodDef.Body.GetSequencePoint(instr);
+					if (seqPoint != null)
+						newMethodDef.Body.SetSequencePoint(newInstr, seqPoint);
 					bodyMap[instr] = newInstr;
 				}
 
@@ -170,9 +175,53 @@ namespace Confuser.Core.Helpers {
 		/// <param name="fieldDef">The origin FieldDef.</param>
 		/// <param name="ctx">The injection context.</param>
 		static void CopyFieldDef(FieldDef fieldDef, InjectContext ctx) {
-			var newFieldDef = (FieldDef)ctx.Map[fieldDef];
+			var newFieldDef = (FieldDef)ctx.DefMap[fieldDef];
 
-			newFieldDef.Signature = ctx.Importer.Import(fieldDef.Signature);
+			newFieldDef.FieldSig = ctx.Importer.Import(fieldDef.FieldSig);
+
+			foreach (CustomAttribute ca in fieldDef.CustomAttributes)
+				newFieldDef.CustomAttributes.Add(CopyCustomAttribute(ca, ctx));
+		}
+
+		static CustomAttribute CopyCustomAttribute(CustomAttribute ca, InjectContext ctx) {
+			var ctor = (ICustomAttributeType)ctx.Importer.Import(ca.Constructor);
+			if (ca.IsRawBlob)
+				return new CustomAttribute(ctor, ca.RawData);
+
+			var newCa = new CustomAttribute(ctor);
+			foreach (CAArgument arg in ca.ConstructorArguments)
+				newCa.ConstructorArguments.Add(CopyCAArgument(arg, ctx));
+			foreach (CANamedArgument arg in ca.NamedArguments)
+				newCa.NamedArguments.Add(new CANamedArgument(arg.IsField, ImportType(arg.Type, ctx), arg.Name, CopyCAArgument(arg.Argument, ctx)));
+			return newCa;
+		}
+
+		static CAArgument CopyCAArgument(CAArgument arg, InjectContext ctx) {
+			return new CAArgument(ImportType(arg.Type, ctx), CopyCAValue(arg.Value, ctx));
+		}
+
+		static TypeSig ImportType(TypeSig type, InjectContext ctx) {
+			if (type == null || type.IsInvalid)
+				return type;
+			return ctx.Importer.Import(type);
+		}
+
+		static object CopyCAValue(object value, InjectContext ctx) {
+			if (value == null)
+				return null;
+			if (value is CAArgument boxed)
+				return CopyCAArgument(boxed, ctx);
+			var list = value as IList<CAArgument>;
+			if (list != null) {
+				var copy = new List<CAArgument>(list.Count);
+				foreach (CAArgument item in list)
+					copy.Add(CopyCAArgument(item, ctx));
+				return copy;
+			}
+			var typeSig = value as TypeSig;
+			if (typeSig != null)
+				return ImportType(typeSig, ctx);
+			return value;
 		}
 
 		/// <summary>
@@ -205,7 +254,7 @@ namespace Confuser.Core.Helpers {
 			var ctx = new InjectContext(typeDef.Module, target);
 			PopulateContext(typeDef, ctx);
 			Copy(typeDef, ctx, true);
-			return (TypeDef)ctx.Map[typeDef];
+			return (TypeDef)ctx.DefMap[typeDef];
 		}
 
 		/// <summary>
@@ -216,9 +265,9 @@ namespace Confuser.Core.Helpers {
 		/// <returns>The injected MethodDef.</returns>
 		public static MethodDef Inject(MethodDef methodDef, ModuleDef target) {
 			var ctx = new InjectContext(methodDef.Module, target);
-			ctx.Map[methodDef] = Clone(methodDef);
+			ctx.DefMap[methodDef] = Clone(methodDef);
 			CopyMethodDef(methodDef, ctx);
-			return (MethodDef)ctx.Map[methodDef];
+			return (MethodDef)ctx.DefMap[methodDef];
 		}
 
 		/// <summary>
@@ -230,20 +279,48 @@ namespace Confuser.Core.Helpers {
 		/// <returns>Injected members.</returns>
 		public static IEnumerable<IDnlibDef> Inject(TypeDef typeDef, TypeDef newType, ModuleDef target) {
 			var ctx = new InjectContext(typeDef.Module, target);
-			ctx.Map[typeDef] = newType;
+			ctx.DefMap[typeDef] = newType;
 			PopulateContext(typeDef, ctx);
 			Copy(typeDef, ctx, false);
-			return ctx.Map.Values.Except(new[] { newType });
+
+			// Some runtimes (.NET 10+) reject nested types that are nested two or more
+			// levels below the <Module> type. Promote injected nested types to module-level
+			// types instead of nesting them under the global type.
+			if (newType.IsGlobalModuleType) {
+				var injectedTypes = new HashSet<TypeDef>(ctx.DefMap.Values.OfType<TypeDef>());
+				foreach (var nestedType in newType.NestedTypes.ToList()) {
+					if (!injectedTypes.Contains(nestedType))
+						continue;
+					nestedType.DeclaringType = null;
+					MakeTopLevel(nestedType);
+					target.Types.Add(nestedType);
+				}
+			}
+
+			return ctx.DefMap.Values.Except(new[] { newType });
+		}
+
+		/// <summary>
+		///     Converts a nested type's visibility into a valid top-level visibility.
+		/// </summary>
+		/// <param name="typeDef">The type to update.</param>
+		static void MakeTopLevel(TypeDef typeDef) {
+			var attributes = typeDef.Attributes;
+			if ((attributes & TypeAttributes.VisibilityMask) == TypeAttributes.NestedPublic)
+				attributes = (attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.Public;
+			else
+				attributes = (attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NotPublic;
+			typeDef.Attributes = attributes;
 		}
 
 		/// <summary>
 		///     Context of the injection process.
 		/// </summary>
-		class InjectContext : ImportResolver {
+		class InjectContext : ImportMapper {
 			/// <summary>
 			///     The mapping of origin definitions to injected definitions.
 			/// </summary>
-			public readonly Dictionary<IDnlibDef, IDnlibDef> Map = new Dictionary<IDnlibDef, IDnlibDef>();
+			public readonly Dictionary<IDnlibDef, IDnlibDef> DefMap = new Dictionary<IDnlibDef, IDnlibDef>();
 
 			/// <summary>
 			///     The module which source type originated from.
@@ -268,8 +345,7 @@ namespace Confuser.Core.Helpers {
 			public InjectContext(ModuleDef module, ModuleDef target) {
 				OriginModule = module;
 				TargetModule = target;
-				importer = new Importer(target, ImporterOptions.TryToUseTypeDefs);
-				importer.Resolver = this;
+				importer = new Importer(target, ImporterOptions.TryToUseTypeDefs, default(GenericParamContext), this);
 			}
 
 			/// <summary>
@@ -281,23 +357,23 @@ namespace Confuser.Core.Helpers {
 			}
 
 			/// <inheritdoc />
-			public override TypeDef Resolve(TypeDef typeDef) {
-				if (Map.ContainsKey(typeDef))
-					return (TypeDef)Map[typeDef];
+			public override ITypeDefOrRef Map(ITypeDefOrRef source) {
+				if (source is TypeDef typeDef && DefMap.TryGetValue(typeDef, out var mapped))
+					return (ITypeDefOrRef)mapped;
 				return null;
 			}
 
 			/// <inheritdoc />
-			public override MethodDef Resolve(MethodDef methodDef) {
-				if (Map.ContainsKey(methodDef))
-					return (MethodDef)Map[methodDef];
+			public override IMethod Map(MethodDef source) {
+				if (source != null && DefMap.TryGetValue(source, out var mapped))
+					return (IMethod)mapped;
 				return null;
 			}
 
 			/// <inheritdoc />
-			public override FieldDef Resolve(FieldDef fieldDef) {
-				if (Map.ContainsKey(fieldDef))
-					return (FieldDef)Map[fieldDef];
+			public override IField Map(FieldDef source) {
+				if (source != null && DefMap.TryGetValue(source, out var mapped))
+					return (IField)mapped;
 				return null;
 			}
 		}

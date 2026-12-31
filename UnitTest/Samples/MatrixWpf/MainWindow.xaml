@@ -1,0 +1,10 @@
+<Window x:Class="MatrixWpf.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="MatrixWpf" Height="200" Width="320">
+  <StackPanel Margin="8">
+    <TextBlock x:Name="Banner" Text="wpf-banner-2026" />
+    <Button x:Name="ActionButton" Content="Click" Click="OnActionClick" />
+    <TextBlock x:Name="StatusText" Text="idle" />
+  </StackPanel>
+</Window>

@@ -1,8 +1,8 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using UnreachableException = Confuser.Core.UnreachableException;
 using System.IO;
-using System.IO.Packaging;
 using System.Linq;
 using Confuser.Core;
 using Confuser.Renamer.Analyzers;
@@ -25,7 +25,7 @@ namespace Confuser.Renamer.BAML {
 		readonly Dictionary<ushort, TypeSig> typeRefs = new Dictionary<ushort, TypeSig>();
 		readonly Dictionary<string, List<Tuple<AssemblyDef, string>>> xmlns = new Dictionary<string, List<Tuple<AssemblyDef, string>>>();
 
-		readonly string packScheme = PackUriHelper.UriSchemePack + "://";
+		readonly string packScheme = "pack://";
 
 		IKnownThings things;
 
@@ -133,7 +133,7 @@ namespace Confuser.Renamer.BAML {
 
 			assemblyRefs.Clear();
 			foreach (AssemblyInfoRecord rec in document.OfType<AssemblyInfoRecord>()) {
-				AssemblyDef assembly = context.Resolver.ResolveThrow(rec.AssemblyFullName, Module);
+				AssemblyDef assembly = context.Resolver.ResolveOrThrow(rec.AssemblyFullName, Module);
 				assemblyRefs.Add(rec.AssemblyId, assembly);
 
 				if (!context.Modules.Any(m => m.Assembly == assembly))
@@ -159,7 +159,7 @@ namespace Confuser.Renamer.BAML {
 
 				AssemblyDef assemblyRef = Module.Assembly == assembly ? null : assembly;
 
-				TypeSig typeSig = TypeNameParser.ParseAsTypeSigReflectionThrow(Module, rec.TypeFullName, new DummyAssemblyRefFinder(assemblyRef));
+				TypeSig typeSig = TypeNameParser.ParseAsTypeSigReflectionOrThrow(Module, rec.TypeFullName, new DummyAssemblyRefFinder(assemblyRef));
 				typeRefs[rec.TypeId] = typeSig;
 
 				AddTypeSigReference(typeSig, new BAMLTypeReference(typeSig, rec));
@@ -169,7 +169,7 @@ namespace Confuser.Renamer.BAML {
 			foreach (AttributeInfoRecord rec in document.OfType<AttributeInfoRecord>()) {
 				TypeSig declType;
 				if (typeRefs.TryGetValue(rec.OwnerTypeId, out declType)) {
-					TypeDef type = declType.ToBasicTypeDefOrRef().ResolveTypeDefThrow();
+					TypeDef type = declType.ToBasicTypeDefOrRef().ResolveTypeDefOrThrow();
 					attrRefs[rec.AttributeId] = AnalyzeAttributeReference(type, rec);
 				}
 				else {
@@ -210,7 +210,7 @@ namespace Confuser.Renamer.BAML {
 		public TypeDef ResolveType(ushort typeId) {
 			if ((short)typeId < 0)
 				return things.Types((KnownTypes)(-(short)typeId));
-			return typeRefs[typeId].ToBasicTypeDefOrRef().ResolveTypeDefThrow();
+			return typeRefs[typeId].ToBasicTypeDefOrRef().ResolveTypeDefOrThrow();
 		}
 
 		TypeSig ResolveType(string typeName, out string prefix) {
@@ -231,7 +231,7 @@ namespace Confuser.Renamer.BAML {
 			}
 
 			foreach (var ns in clrNs) {
-				TypeSig sig = TypeNameParser.ParseAsTypeSigReflectionThrow(Module, ns.Item2 + "." + typeName, new DummyAssemblyRefFinder(ns.Item1));
+				TypeSig sig = TypeNameParser.ParseAsTypeSigReflectionOrThrow(Module, ns.Item2 + "." + typeName, new DummyAssemblyRefFinder(ns.Item1));
 				if (sig.ToBasicTypeDefOrRef().ResolveTypeDef() != null)
 					return sig;
 			}
@@ -248,7 +248,7 @@ namespace Confuser.Renamer.BAML {
 
 		void AddTypeSigReference(TypeSig typeSig, INameReference<IDnlibDef> reference) {
 			foreach (ITypeDefOrRef type in typeSig.FindTypeRefs()) {
-				TypeDef typeDef = type.ResolveTypeDefThrow();
+				TypeDef typeDef = type.ResolveTypeDefOrThrow();
 				if (context.Modules.Contains((ModuleDefMD)typeDef.Module)) {
 					service.ReduceRenameMode(typeDef, RenameMode.Letters);
 					if (type is TypeRef)
@@ -311,7 +311,7 @@ namespace Confuser.Renamer.BAML {
 				retType = ((PropertyDef)attr).PropertySig.RetType.ToBasicTypeDefOrRef();
 			else if (attr is EventDef)
 				retType = ((EventDef)attr).EventType;
-			return (retType == null) ? null : retType.ResolveTypeDefThrow();
+			return (retType == null) ? null : retType.ResolveTypeDefOrThrow();
 			throw new UnreachableException();
 		}
 
@@ -393,7 +393,7 @@ namespace Confuser.Renamer.BAML {
 								TypeSig declType;
 								TypeDef declTypeDef;
 								if (typeRefs.TryGetValue(attrInfo.Item2.OwnerTypeId, out declType))
-									declTypeDef = declType.ToBasicTypeDefOrRef().ResolveTypeDefThrow();
+									declTypeDef = declType.ToBasicTypeDefOrRef().ResolveTypeDefOrThrow();
 								else {
 									Debug.Assert((short)attrInfo.Item2.OwnerTypeId < 0);
 									declTypeDef = things.Types((KnownTypes)(-(short)attrInfo.Item2.OwnerTypeId));
@@ -414,7 +414,7 @@ namespace Confuser.Renamer.BAML {
 
 					string prefix;
 					TypeSig sig = ResolveType(value.Trim(), out prefix);
-					if (sig != null && context.Modules.Contains((ModuleDefMD)sig.ToBasicTypeDefOrRef().ResolveTypeDefThrow().Module)) {
+					if (sig != null && context.Modules.Contains((ModuleDefMD)sig.ToBasicTypeDefOrRef().ResolveTypeDefOrThrow().Module)) {
 						var reference = new BAMLConverterTypeReference(xmlnsCtx, sig, txt);
 						AddTypeSigReference(sig, reference);
 					}
@@ -444,7 +444,7 @@ namespace Confuser.Renamer.BAML {
 					if (sig != null) {
 						string cmdName = cmd.Substring(index + 1);
 
-						TypeDef typeDef = sig.ToBasicTypeDefOrRef().ResolveTypeDefThrow();
+						TypeDef typeDef = sig.ToBasicTypeDefOrRef().ResolveTypeDefOrThrow();
 						if (context.Modules.Contains((ModuleDefMD)typeDef.Module)) {
 							PropertyDef property = typeDef.FindProperty(cmdName);
 							if (property != null) {
@@ -478,7 +478,7 @@ namespace Confuser.Renamer.BAML {
 			else if (converter.FullName == "System.Windows.Markup.TypeTypeConverter") {
 				string prefix;
 				TypeSig sig = ResolveType(rec.Value.Trim(), out prefix);
-				if (sig != null && context.Modules.Contains((ModuleDefMD)sig.ToBasicTypeDefOrRef().ResolveTypeDefThrow().Module)) {
+				if (sig != null && context.Modules.Contains((ModuleDefMD)sig.ToBasicTypeDefOrRef().ResolveTypeDefOrThrow().Module)) {
 					var reference = new BAMLConverterTypeReference(xmlnsCtx, sig, rec);
 					AddTypeSigReference(sig, reference);
 				}
@@ -551,9 +551,9 @@ namespace Confuser.Renamer.BAML {
 
 				if (declType.BaseType == null)
 					break;
-				declType = declType.BaseType.ResolveTypeDefThrow();
+				declType = declType.BaseType.ResolveTypeDefOrThrow();
 			}
-			return Tuple.Create(retDef, rec, retType == null ? null : retType.ResolveTypeDefThrow());
+			return Tuple.Create(retDef, rec, retType == null ? null : retType.ResolveTypeDefOrThrow());
 		}
 
 		void AnalyzePropertyPath(string path) {
@@ -565,7 +565,7 @@ namespace Confuser.Renamer.BAML {
 					if (type != null) {
 						string prefix;
 						TypeSig sig = ResolveType(type, out prefix);
-						if (sig != null && context.Modules.Contains((ModuleDefMD)sig.ToBasicTypeDefOrRef().ResolveTypeDefThrow().Module)) {
+						if (sig != null && context.Modules.Contains((ModuleDefMD)sig.ToBasicTypeDefOrRef().ResolveTypeDefOrThrow().Module)) {
 							var reference = new BAMLPathTypeReference(xmlnsCtx, sig, part);
 							AddTypeSigReference(sig, reference);
 						}
@@ -584,7 +584,7 @@ namespace Confuser.Renamer.BAML {
 						if (!string.IsNullOrEmpty(indexer.Type)) {
 							string prefix;
 							TypeSig sig = ResolveType(indexer.Type, out prefix);
-							if (sig != null && context.Modules.Contains((ModuleDefMD)sig.ToBasicTypeDefOrRef().ResolveTypeDefThrow().Module)) {
+							if (sig != null && context.Modules.Contains((ModuleDefMD)sig.ToBasicTypeDefOrRef().ResolveTypeDefOrThrow().Module)) {
 								var reference = new BAMLPathTypeReference(xmlnsCtx, sig, part);
 								AddTypeSigReference(sig, reference);
 							}

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Confuser.Core;
 using Confuser.Renamer.References;
 using dnlib.DotNet;
@@ -25,26 +25,26 @@ namespace Confuser.Renamer.Analyzers {
 				Instruction instr = method.Body.Instructions[i];
 				if (instr.OpCode.Code == Code.Ldtoken) {
 					if (instr.Operand is MemberRef) {
-						IMemberForwarded member = ((MemberRef)instr.Operand).ResolveThrow();
+						IMemberForwarded member = ((MemberRef)instr.Operand).ResolveOrThrow();
 						if (context.Modules.Contains((ModuleDefMD)member.Module))
 							service.SetCanRename(member, false);
 					}
 					else if (instr.Operand is IField) {
-						FieldDef field = ((IField)instr.Operand).ResolveThrow();
+						FieldDef field = ((IField)instr.Operand).ResolveOrThrow();
 						if (context.Modules.Contains((ModuleDefMD)field.Module))
 							service.SetCanRename(field, false);
 					}
 					else if (instr.Operand is IMethod) {
 						var im = (IMethod)instr.Operand;
 						if (!im.IsArrayAccessors()) {
-							MethodDef m = im.ResolveThrow();
+							MethodDef m = im.ResolveOrThrow();
 							if (context.Modules.Contains((ModuleDefMD)m.Module))
 								service.SetCanRename(method, false);
 						}
 					}
 					else if (instr.Operand is ITypeDefOrRef) {
 						if (!(instr.Operand is TypeSpec)) {
-							TypeDef type = ((ITypeDefOrRef)instr.Operand).ResolveTypeDefThrow();
+							TypeDef type = ((ITypeDefOrRef)instr.Operand).ResolveTypeDefOrThrow();
 							if (context.Modules.Contains((ModuleDefMD)type.Module) &&
 							    HandleTypeOf(context, service, method, i)) {
 								var t = type;
@@ -118,7 +118,7 @@ namespace Confuser.Renamer.Analyzers {
 				if (targetTypeRef == null)
 					return;
 
-				TypeDef targetTypeDef = targetTypeRef.ResolveTypeDefThrow();
+				TypeDef targetTypeDef = targetTypeRef.ResolveTypeDefOrThrow();
 				if (targetTypeDef != null && targetTypeDef.IsEnum && context.Modules.Contains((ModuleDefMD)targetTypeDef.Module))
 					DisableRename(service, targetTypeDef);
 			}

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Confuser.Core;
@@ -144,7 +144,7 @@ namespace Confuser.Protections.ReferenceProxy {
 					if (operand.MethodSig.ParamsAfterSentinel != null &&
 						operand.MethodSig.ParamsAfterSentinel.Count > 0)
 						continue;
-					TypeDef declType = operand.DeclaringType.ResolveTypeDefThrow();
+					TypeDef declType = operand.DeclaringType.ResolveTypeDefOrThrow();
 					// No delegates
 					if (declType.IsDelegate())
 						continue;

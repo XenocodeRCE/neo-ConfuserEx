@@ -1,5 +1,6 @@
-﻿using System;
+using System;
 using System.Diagnostics;
+using UnreachableException = Confuser.Core.UnreachableException;
 using Confuser.Core;
 
 namespace Confuser.Renamer.BAML {

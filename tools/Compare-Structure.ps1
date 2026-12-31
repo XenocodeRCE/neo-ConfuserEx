@@ -2,8 +2,12 @@ param(
     [Parameter(Mandatory)] [string]$FileA,
     [Parameter(Mandatory)] [string]$FileB,
     [string]$OutputFile = "",
-    [string]$DnlibPath = "D:\dev\confuser-lab\lab-tools\bin\de4dot-cex\bin\dnlib.dll"
+    [string]$DnlibPath = ""
 )
+
+if ([string]::IsNullOrEmpty($DnlibPath)) {
+    $DnlibPath = Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")).Path "Release\bin\dnlib.dll"
+}
 
 $ErrorActionPreference = "Continue"
 

@@ -1,16 +1,24 @@
 param(
     [string]$Configuration = "Release",
-    [string]$RepoRoot = "D:\dev\confuser-lab\src\ConfuserEx",
-    [string]$ToolsRoot = "D:\dev\confuser-lab\tools",
-    [string]$ArtifactsRoot = "D:\dev\confuser-lab\artifacts",
-    [string]$MsBuild = "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\amd64\MSBuild.exe",
-    [string]$TargetFrameworkRoot = "D:\dev\confuser-lab\tooling\reference-assemblies",
-    [string]$CiSeed = "ci-fixed-seed-2026-07-27-do-not-use-in-production"
+    [string]$RepoRoot = "",
+    [string]$ToolsRoot = "",
+    [string]$ArtifactsRoot = "",
+    [string]$DotNet = "dotnet",
+    [string]$CiSeed = "ci-fixed-seed-2026-07-27-do-not-use-in-production",
+    [string]$ProtectionMatrixFrameworks = "net48,net10.0",
+    [string]$ProtectionMatrixAppTypes = "cli,dll,wpf,netstandard",
+    [int]$ProtectionMatrixJobs = 4
 )
+
+if ([string]::IsNullOrEmpty($RepoRoot)) { $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path }
+if ([string]::IsNullOrEmpty($ToolsRoot)) { $ToolsRoot = $PSScriptRoot }
+if ([string]::IsNullOrEmpty($ArtifactsRoot)) { $ArtifactsRoot = Join-Path $RepoRoot "artifacts\ci" }
 
 $ErrorActionPreference = "Continue"
 $global:ExitCode = 0
 $global:StageResults = @{}
+
+if (-not (Test-Path $ArtifactsRoot)) { New-Item -ItemType Directory -Path $ArtifactsRoot -Force | Out-Null }
 
 function Stage($name, [scriptblock]$script) {
     Write-Host ""
@@ -38,11 +46,21 @@ Write-Host ""
 Stage "build-release" {
     Push-Location $RepoRoot
     try {
-        & $MsBuild ".\Confuser2.sln" /m /t:Build /p:Configuration=$Configuration `
-            "/p:TargetFrameworkRootPath=$TargetFrameworkRoot" `
-            "/bl:$ArtifactsRoot\ci-build.binlog" /v:minimal
-        if ($LASTEXITCODE -ne 0) { throw "Build failed (exit $LASTEXITCODE)" }
-        Write-Host "  Build: Release OK"
+        # The WPF GUI (ConfuserEx) is not part of this pipeline: it still uses the
+        # legacy .NET Framework project format and requires the Visual Studio build.
+        $projects = @(
+            @{ Path = ".\Confuser.CLI\Confuser.CLI.csproj"; BinLog = "$ArtifactsRoot\ci-build.binlog" },
+            @{ Path = ".\UnitTest\UnitTest.csproj"; BinLog = $null },
+            @{ Path = ".\UnitTest\Confuser.Testing\Confuser.Testing.csproj"; BinLog = $null },
+            @{ Path = ".\UnitTest\ProtectionMatrix\ProtectionMatrix.csproj"; BinLog = $null }
+        )
+        foreach ($project in $projects) {
+            $arguments = @("build", $project.Path, "-c", $Configuration, "-p:UseSharedCompilation=false", "-v:minimal", "--nologo")
+            if ($project.BinLog) { $arguments += "-bl:$($project.BinLog)" }
+            & $DotNet @arguments
+            if ($LASTEXITCODE -ne 0) { throw "Build failed: $($project.Path) (exit $LASTEXITCODE)" }
+        }
+        Write-Host "  Build: $Configuration OK"
     } finally { Pop-Location }
 }
 
@@ -65,8 +83,7 @@ Stage "build-corpus" {
         foreach ($s in $samples) {
             $proj = ".\UnitTest\Samples\$s\$s.csproj"
             if (Test-Path $proj) {
-                & $MsBuild $proj /t:Build /p:Configuration=$Configuration `
-                    "/p:TargetFrameworkRootPath=$TargetFrameworkRoot" /v:q
+                & $DotNet build $proj -c $Configuration -p:UseSharedCompilation=false -v:q --nologo
                 if ($LASTEXITCODE -ne 0) { throw "Sample $s build failed" }
                 Write-Host "  $s : OK"
             } else {
@@ -137,7 +154,19 @@ Stage "koivm-selective" {
     }
 }
 
-# ── Stage 9: Quality gates ──────────────────────────────────
+# ── Stage 9: Protection matrix ──────────────────────────────
+Stage "protection-matrix" {
+    $matrix = "$RepoRoot\UnitTest\ProtectionMatrix\bin\$Configuration\ProtectionMatrix.exe"
+    if (Test-Path $matrix) {
+        Write-Host "  Frameworks: $ProtectionMatrixFrameworks — App types: $ProtectionMatrixAppTypes"
+        & $matrix --frameworks $ProtectionMatrixFrameworks --app-types $ProtectionMatrixAppTypes --jobs $ProtectionMatrixJobs
+        if ($LASTEXITCODE -ne 0) { throw "Protection matrix failed" }
+    } else {
+        Write-Host "  ProtectionMatrix.exe not found — skipping"
+    }
+}
+
+# ── Stage 10: Quality gates ─────────────────────────────────
 Stage "quality-gates" {
     $script = "$RepoRoot\tools\ci-quality-gates.ps1"
     if (Test-Path $script) {

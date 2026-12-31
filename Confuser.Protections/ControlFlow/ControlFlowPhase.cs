@@ -106,6 +106,9 @@ namespace Confuser.Protections.ControlFlow {
 				eh.HandlerEnd = index < body.Instructions.Count ? body.Instructions[index] : null;
 			}
 			body.KeepOldMaxStack = true;
+			// Mangling reorders instructions, so the original PDB scopes no longer describe
+			// valid ranges and dnlib rejects them when writing debug symbols.
+			body.PdbMethod = null;
 		}
 	}
 }

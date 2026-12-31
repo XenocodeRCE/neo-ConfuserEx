@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using UnreachableException = Confuser.Core.UnreachableException;
 using Confuser.Core;
 using Confuser.Core.Services;
 using Confuser.DynCipher.AST;

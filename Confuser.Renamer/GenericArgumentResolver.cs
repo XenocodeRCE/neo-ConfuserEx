@@ -7,6 +7,76 @@ namespace Confuser.Renamer {
 	///     Resolves generic arguments
 	/// </summary>
 	public struct GenericArgumentResolver {
+		sealed class GenericArguments {
+			sealed class ArgsStack {
+				readonly List<IList<TypeSig>> argsStack = new List<IList<TypeSig>>();
+				readonly bool isTypeVar;
+
+				public ArgsStack(bool isTypeVar) {
+					this.isTypeVar = isTypeVar;
+				}
+
+				public void Push(IList<TypeSig> args) => argsStack.Add(args);
+
+				public TypeSig Resolve(uint number) {
+					TypeSig result = null;
+					for (int i = argsStack.Count - 1; i >= 0; i--) {
+						var args = argsStack[i];
+						if (number >= (uint)args.Count)
+							return null;
+						var typeSig = args[(int)number];
+						if (!(typeSig is GenericSig gvar) || gvar.IsTypeVar != isTypeVar)
+							return typeSig;
+						result = gvar;
+						number = gvar.Number;
+					}
+					return result;
+				}
+			}
+
+			readonly ArgsStack typeArgsStack = new ArgsStack(true);
+			readonly ArgsStack methodArgsStack = new ArgsStack(false);
+
+			public void PushTypeArgs(IList<TypeSig> typeArgs) => typeArgsStack.Push(typeArgs);
+
+			public TypeSig Resolve(TypeSig typeSig) {
+				if (typeSig == null)
+					return null;
+
+				if (typeSig is GenericMVar genericMVar) {
+					var newSig = methodArgsStack.Resolve(genericMVar.Number);
+					if (newSig == null || newSig.IsInvalid || newSig == typeSig)
+						return typeSig;
+					return newSig;
+				}
+
+				if (typeSig is GenericVar genericVar) {
+					var newSig = typeArgsStack.Resolve(genericVar.Number);
+					if (newSig == null || newSig.IsInvalid || newSig == typeSig)
+						return typeSig;
+					return newSig;
+				}
+
+				return typeSig;
+			}
+		}
+
+		struct RecursionCounter {
+			const int MaxRecursionCount = 100;
+			int counter;
+
+			public bool Increment() {
+				if (counter >= MaxRecursionCount)
+					return false;
+				counter++;
+				return true;
+			}
+
+			public void Decrement() {
+				counter--;
+			}
+		}
+
 		GenericArguments genericArguments;
 		RecursionCounter recursionCounter;
 

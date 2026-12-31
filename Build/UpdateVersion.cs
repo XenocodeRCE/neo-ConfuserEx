@@ -47,8 +47,31 @@ public static class Program {
 		string verInfo = File.ReadAllText(template);
 		verInfo = verInfo.Replace("{{VER}}", ver);
 		verInfo = verInfo.Replace("{{TAG}}", tag);
-		File.WriteAllText(output, verInfo);
+		WriteAllTextIfChanged(output, verInfo);
 		Console.WriteLine("Version updated.");
 		return 0;
+	}
+
+	static void WriteAllTextIfChanged(string path, string content) {
+		for (int attempt = 0; attempt < 10; attempt++) {
+			try {
+				if (File.Exists(path) && File.ReadAllText(path) == content)
+					return;
+				string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+				File.WriteAllText(tmp, content);
+				if (File.Exists(path))
+					File.Replace(tmp, path, null);
+				else
+					File.Move(tmp, path);
+				return;
+			}
+			catch (IOException) {
+				System.Threading.Thread.Sleep(50 * (attempt + 1));
+			}
+			catch (UnauthorizedAccessException) {
+				System.Threading.Thread.Sleep(50 * (attempt + 1));
+			}
+		}
+		File.WriteAllText(path, content);
 	}
 }

@@ -1,9 +1,10 @@
 param(
     [string]$Configuration = "Release",
-    [string]$RepoRoot = "D:\dev\confuser-lab\src\ConfuserEx",
-    [string]$MsBuild = "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\amd64\MSBuild.exe",
-    [string]$TargetFrameworkRoot = "D:\dev\confuser-lab\tooling\reference-assemblies"
+    [string]$RepoRoot = "",
+    [string]$DotNet = "dotnet"
 )
+
+if ([string]::IsNullOrEmpty($RepoRoot)) { $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path }
 
 $ErrorActionPreference = "Stop"
 
@@ -15,9 +16,7 @@ Write-Host ""
 Write-Host "[1] Building KoiVmSample..."
 Push-Location $RepoRoot
 try {
-    & $MsBuild ".\UnitTest\Samples\KoiVmSample\KoiVmSample.csproj" `
-        /t:Build /p:Configuration=$Configuration `
-        "/p:TargetFrameworkRootPath=$TargetFrameworkRoot" /v:minimal
+    & $DotNet build ".\UnitTest\Samples\KoiVmSample\KoiVmSample.csproj" -c $Configuration -p:UseSharedCompilation=false -v:minimal --nologo
     if ($LASTEXITCODE -ne 0) { throw "KoiVmSample build failed" }
 
     # Run baseline

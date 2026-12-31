@@ -4,6 +4,7 @@ Thumbs.db
 #Ignore files build by Visual Studio
 *.obj
 *.exe
+*.exe.config
 *.pdb
 *.user
 *.aps
@@ -45,3 +46,5 @@ dbg/Program.cs
 dbg/app.config
 dbg/Properties/AssemblyInfo.cs
 Confuser2.sln
+.vscode/
+/dist/

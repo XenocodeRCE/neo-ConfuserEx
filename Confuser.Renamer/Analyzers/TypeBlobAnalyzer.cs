@@ -1,6 +1,7 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using UnreachableException = Confuser.Core.UnreachableException;
 using System.Linq;
 using Confuser.Core;
 using Confuser.Renamer.References;
@@ -45,8 +46,15 @@ namespace Confuser.Renamer.Analyzers {
 			// CustomAttribute
 			table = module.TablesStream.Get(Table.CustomAttribute);
 			len = table.Rows;
-			IEnumerable<CustomAttribute> attrs = Enumerable.Range(1, (int)len)
-			                                               .Select(rid => module.ResolveHasCustomAttribute(module.TablesStream.ReadCustomAttributeRow((uint)rid).Parent))
+			var attrOwners = new List<IHasCustomAttribute>();
+			for (uint rid = 1; rid <= len; rid++) {
+				if (!module.TablesStream.TryReadCustomAttributeRow(rid, out var caRow))
+					continue;
+				var owner = module.ResolveHasCustomAttribute(caRow.Parent);
+				if (owner != null)
+					attrOwners.Add(owner);
+			}
+			IEnumerable<CustomAttribute> attrs = attrOwners
 			                                               .Distinct()
 			                                               .SelectMany(owner => owner.CustomAttributes);
 			foreach (CustomAttribute attr in attrs) {
@@ -62,7 +70,7 @@ namespace Confuser.Renamer.Analyzers {
 				foreach (CANamedArgument arg in attr.Properties)
 					AnalyzeCAArgument(context, service, arg.Argument);
 
-				TypeDef attrType = attr.AttributeType.ResolveTypeDefThrow();
+				TypeDef attrType = attr.AttributeType.ResolveTypeDefOrThrow();
 				if (!context.Modules.Contains((ModuleDefMD)attrType.Module))
 					continue;
 
@@ -95,7 +103,7 @@ namespace Confuser.Renamer.Analyzers {
 			if (arg.Type.DefinitionAssembly.IsCorLib() && arg.Type.FullName == "System.Type") {
 				var typeSig = (TypeSig)arg.Value;
 				foreach (ITypeDefOrRef typeRef in typeSig.FindTypeRefs()) {
-					TypeDef typeDef = typeRef.ResolveTypeDefThrow();
+					TypeDef typeDef = typeRef.ResolveTypeDefOrThrow();
 					if (context.Modules.Contains((ModuleDefMD)typeDef.Module)) {
 						if (typeRef is TypeRef)
 							service.AddReference(typeDef, new TypeRefReference((TypeRef)typeRef, typeDef));
@@ -124,14 +132,14 @@ namespace Confuser.Renamer.Analyzers {
 			if (sig is GenericInstSig) {
 				var inst = (GenericInstSig)sig;
 				Debug.Assert(!(inst.GenericType.TypeDefOrRef is TypeSpec));
-				TypeDef openType = inst.GenericType.TypeDefOrRef.ResolveTypeDefThrow();
+				TypeDef openType = inst.GenericType.TypeDefOrRef.ResolveTypeDefOrThrow();
 				if (!context.Modules.Contains((ModuleDefMD)openType.Module) ||
 				    memberRef.IsArrayAccessors())
 					return;
 
 				IDnlibDef member;
-				if (memberRef.IsFieldRef) member = memberRef.ResolveFieldThrow();
-				else if (memberRef.IsMethodRef) member = memberRef.ResolveMethodThrow();
+				if (memberRef.IsFieldRef) member = memberRef.ResolveFieldOrThrow();
+				else if (memberRef.IsMethodRef) member = memberRef.ResolveMethodOrThrow();
 				else throw new UnreachableException();
 
 				service.AddReference(member, new MemberRefReference(memberRef, member));

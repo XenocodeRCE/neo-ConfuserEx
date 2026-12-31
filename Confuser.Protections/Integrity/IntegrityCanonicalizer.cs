@@ -10,15 +10,11 @@ namespace Confuser.Protections.Integrity
         /// <summary>Read raw bytes from an EmbeddedResource.</summary>
         public static byte[] CanonicalizeEmbedded(EmbeddedResource r)
         {
-            if (r == null || r.Data == null)
+            if (r == null)
                 return new byte[0];
             try
             {
-                var data = r.Data;
-                data.Position = 0;
-                var result = new byte[data.Length];
-                data.Read(result, 0, result.Length);
-                return result;
+                return r.CreateReader().ToArray();
             }
             catch
             {

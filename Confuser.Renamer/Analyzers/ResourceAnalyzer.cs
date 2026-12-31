@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Linq;
 using System.Text.RegularExpressions;
 using Confuser.Core;
@@ -31,7 +31,7 @@ namespace Confuser.Renamer.Analyzers {
 					if (!match.Success)
 						continue;
 					string typeName = match.Groups[1].Value;
-					TypeDef type = mainModule.FindReflectionThrow(typeName);
+					TypeDef type = mainModule.FindReflectionOrThrow(typeName);
 					if (type == null) {
 						context.Logger.WarnFormat("Could not find resource type '{0}'.", typeName);
 						continue;

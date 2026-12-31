@@ -3,7 +3,6 @@
     <rule preset="none" pattern="true">
         <protection id="anti debug" />
         <protection id="anti dump" />
-        <protection id="anti ildasm" />
         <protection id="anti tamper" />
         <protection id="constants" />
         <protection id="ctrl flow" />
