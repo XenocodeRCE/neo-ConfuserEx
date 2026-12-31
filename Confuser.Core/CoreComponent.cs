@@ -37,6 +37,11 @@ namespace Confuser.Core {
 		/// </summary>
 		public const string _APIStoreId = "Confuser.APIStore";
 
+		/// <summary>
+		///     The service ID of the analysis/cost model service
+		/// </summary>
+		public const string _AnalysisServiceId = "Confuser.Analysis";
+
 		readonly Marker marker;
 		readonly ConfuserParameters parameters;
 
@@ -78,6 +83,7 @@ namespace Confuser.Core {
 			context.Registry.RegisterService(_RuntimeServiceId, typeof(IRuntimeService), new RuntimeService());
 			context.Registry.RegisterService(_CompressionServiceId, typeof(ICompressionService), new CompressionService(context));
 			context.Registry.RegisterService(_APIStoreId, typeof(IAPIStore), new APIStore(context));
+			context.Registry.RegisterService(_AnalysisServiceId, typeof(IAnalysisService), new AnalysisService(context));
 		}
 
 		/// <inheritdoc />

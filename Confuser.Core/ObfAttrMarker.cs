@@ -27,6 +27,7 @@ namespace Confuser.Core {
 		struct ProtectionSettingsInfo {
 			public bool ApplyToMember;
 			public bool Exclude;
+			public bool Explicit;
 
 			public PatternExpression Condition;
 			public string Settings;
@@ -112,6 +113,9 @@ namespace Confuser.Core {
 					if (info.Condition != null && !(bool)info.Condition.Evaluate(context))
 						continue;
 
+					if (info.Explicit && (type != ApplyInfoType.ParentInfo || info.ApplyToMember))
+						this.context.Annotations.Set(context, ProtectionAnnotations.UserExplicitSettings, true);
+
 					if (info.Condition == null && info.Exclude) {
 						if (type == ApplyInfoType.CurrentInfoOnly ||
 							(type == ApplyInfoType.CurrentInfoInherits && info.ApplyToMember)) {
@@ -130,6 +134,11 @@ namespace Confuser.Core {
 		}
 
 		static readonly Regex OrderPattern = new Regex("^(\\d+)\\. (.+)$");
+
+		static bool IsMatchAllPattern(string pattern) {
+			return string.IsNullOrWhiteSpace(pattern) ||
+			       string.Equals(pattern.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+		}
 
 		static IEnumerable<ObfuscationAttributeInfo> ReadObfuscationAttributes(IHasCustomAttribute item) {
 			var ret = new List<Tuple<int?, ObfuscationAttributeInfo>>();
@@ -203,6 +212,7 @@ namespace Confuser.Core {
 			info = new ProtectionSettingsInfo();
 
 			info.Condition = null;
+			info.Explicit = true;
 
 			info.Exclude = (attr.Exclude ?? true);
 			info.ApplyToMember = (attr.ApplyToMembers ?? true);
@@ -233,6 +243,7 @@ namespace Confuser.Core {
 			var info = new ProtectionSettingsInfo();
 
 			info.Condition = expr;
+			info.Explicit = !IsMatchAllPattern(rule.Pattern);
 
 			info.Exclude = false;
 			info.ApplyToMember = true;
@@ -349,6 +360,7 @@ namespace Confuser.Core {
 
 			var info = new ProtectionSettingsInfo();
 			info.Condition = expr;
+			info.Explicit = !IsMatchAllPattern(pattern);
 
 			info.Exclude = (attr.Exclude ?? true);
 			info.ApplyToMember = (attr.ApplyToMembers ?? true);
@@ -382,8 +394,12 @@ namespace Confuser.Core {
 			foreach (var attr in ReadObfuscationAttributes(module.Assembly)) {
 				if (string.IsNullOrEmpty(attr.FeatureName)) {
 					ProtectionSettingsInfo info;
-					if (ToInfo(attr, out info))
+					if (ToInfo(attr, out info)) {
+						// Assembly-level attributes configure the whole module; they are not
+						// a per-method explicit marking for the optimizer.
+						info.Explicit = false;
 						layer.Add(info);
+					}
 				}
 				else if (attr.FeatureName.Equals("generate debug symbol", StringComparison.OrdinalIgnoreCase)) {
 					if (!isMain)

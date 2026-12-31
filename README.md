@@ -41,8 +41,7 @@ Usage
 -----
 `Confuser.CLI <path to project file>`
 
-The project file is a ConfuserEx Project (*.crproj).
-The format of project file can be found in docs\ProjectFormat.md
+The project file is a ConfuserEx Project: either the legacy XML format (`*.crproj`) or the modern JSON format (`*.json` / `*.crjson`). Both map to the same project model; the CLI detects the format from the extension. The JSON format additionally supports an `analysis` section (`enabled`, `optimize`, `preset`, `weights`, `budgets`). The format of project files can be found in `docs\ProjectFormat.md` and the JSON schema in `docs\confuser-project.schema.json`.
 
 The CLI is available for both runtimes:
 
@@ -50,6 +49,8 @@ The CLI is available for both runtimes:
 * .NET 10: `Release\bin\net10.0\Confuser.CLI.exe`
 
 For modern .NET inputs, pass the managed `.dll` (the `.exe` produced by the SDK is a native apphost).
+
+Before protecting, Confuser runs a static analysis pass that logs predicted size/build/startup/risk estimates and detected protection interactions. Add `-optimize` (optionally with `-optimize-preset=minimum|normal|aggressive|maximum`) to let the selected preset automatically exclude or relax expensive protections on likely hot or risky methods. Explicit per-method/type markings (`[Obfuscation(...)]` attributes or specific rule patterns) always take precedence and are never altered by the optimizer.
 
 The legacy WPF GUI (`ConfuserEx.exe`) is excluded from the SDK build and has not been revamped yet; use the CLI for now.
 

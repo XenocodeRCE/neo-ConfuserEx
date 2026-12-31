@@ -423,6 +423,7 @@ namespace Confuser.Core.Project {
 			ProbePaths = new List<string>();
 			PluginPaths = new List<string>();
 			Rules = new List<Rule>();
+			Analysis = new ProjectAnalysisSettings();
 		}
 
 		/// <summary>
@@ -472,6 +473,11 @@ namespace Confuser.Core.Project {
 		/// </summary>
 		/// <value>The list of plugins.</value>
 		public IList<string> PluginPaths { get; private set; }
+
+		/// <summary>
+		///     Gets or sets analysis and optimization settings for the project.
+		/// </summary>
+		public ProjectAnalysisSettings Analysis { get; set; }
 
 		/// <summary>
 		///     Saves the project as XML document.
@@ -603,6 +609,7 @@ namespace Confuser.Core.Project {
 			ret.Packer = Packer == null ? null : Packer.Clone();
 			ret.ProbePaths = new List<string>(ProbePaths);
 			ret.PluginPaths = new List<string>(PluginPaths);
+			ret.Analysis = Analysis == null ? new ProjectAnalysisSettings() : Analysis.Clone();
 			foreach (var module in this)
 				ret.Add(module.Clone());
 			foreach (var r in Rules)

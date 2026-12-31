@@ -3,6 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using Confuser.Core;
+using Confuser.Core.Project;
+using Confuser.Core.Services;
+using dnlib.DotNet;
+using dnlib.DotNet.Emit;
 
 namespace Confuser.Testing
 {
@@ -43,6 +48,24 @@ namespace Confuser.Testing
             TestIntegrityDeterministicOutput();
             TestIntegrityDifferentResourcesProduceDifferentOutput();
             TestIntegrityNoPrivateKeyLeak();
+
+            Section("Analysis Service");
+            TestAnalysisRegistersEstimators();
+            TestAnalysisMethodFeatures();
+            TestAnalysisAssemblyFeatures();
+            TestAnalysisCostEstimates();
+            TestAnalysisModuleReportAndApplicability();
+            TestAnalysisUnknownProtection();
+            TestAnalysisPlanInteractions();
+            TestAnalysisBudgets();
+            TestAnalysisAdvisor();
+            TestAnalysisOptimizationPolicies();
+            TestAnalysisOptimizePlan();
+            TestAnalysisOptimizerRespectsUserMarking();
+
+            Section("JSON Project Format");
+            TestProjectJsonRoundtrip();
+            TestProjectJsonValidation();
 
             Console.WriteLine();
             Console.WriteLine("Self-Test: ALL PASSED");
@@ -235,6 +258,433 @@ namespace Confuser.Testing
         static Dictionary<string, byte[]> D(string k, byte[] v) { return new Dictionary<string, byte[]> { { k, v } }; }
         static Dictionary<string, byte[]> D2(string k1, byte[] v1, string k2, byte[] v2) { return new Dictionary<string, byte[]> { { k1, v1 }, { k2, v2 } }; }
         static bool CS(byte[] h, byte[] n) { if (n.Length > h.Length) return false; for (int i = 0; i <= h.Length - n.Length; i++) { bool m = true; for (int j = 0; j < n.Length; j++) if (h[i + j] != n[j]) { m = false; break; } if (m) return true; } return false; }
+
+        sealed class AnalysisFixture
+        {
+            public ModuleDef Module;
+            public MethodDef Branchy;
+            public MethodDef Recursive;
+            public MethodDef Target;
+            public MethodDef ReturnOnly;
+        }
+
+        static AnalysisFixture BuildAnalysisFixture()
+        {
+            var module = new ModuleDefUser("AnalysisTest.dll", Guid.NewGuid(), new AssemblyRefUser("mscorlib", new Version(4, 0, 0, 0)));
+            var type = new TypeDefUser("Test", "Program", module.CorLibTypes.GetTypeRef("System", "Object"));
+            type.Attributes = TypeAttributes.Public;
+            module.Types.Add(type);
+
+            var target = new MethodDefUser("Target", MethodSig.CreateStatic(module.CorLibTypes.Void), MethodImplAttributes.IL, MethodAttributes.Private | MethodAttributes.Static);
+            target.Body = new CilBody();
+            target.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            type.Methods.Add(target);
+
+            var returnOnly = new MethodDefUser("ReturnOnly", MethodSig.CreateStatic(module.CorLibTypes.Int32), MethodImplAttributes.IL, MethodAttributes.Public | MethodAttributes.Static);
+            returnOnly.Body = new CilBody();
+            returnOnly.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            returnOnly.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            type.Methods.Add(returnOnly);
+
+            var branchy = new MethodDefUser("Branchy", MethodSig.CreateStatic(module.CorLibTypes.Int32, module.CorLibTypes.Int32), MethodImplAttributes.IL, MethodAttributes.Public | MethodAttributes.Static);
+            branchy.Body = new CilBody { MaxStack = 4 };
+            branchy.Body.Variables.Add(new Local(module.CorLibTypes.Int32));
+            var returnInstruction = Instruction.Create(OpCodes.Ret);
+            var switchTarget1 = Instruction.Create(OpCodes.Nop);
+            var switchTarget2 = Instruction.Create(OpCodes.Nop);
+            branchy.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            branchy.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            branchy.Body.Instructions.Add(Instruction.Create(OpCodes.Beq, returnInstruction));
+            branchy.Body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "secret"));
+            branchy.Body.Instructions.Add(Instruction.Create(OpCodes.Call, target));
+            branchy.Body.Instructions.Add(Instruction.Create(OpCodes.Newobj, target));
+            branchy.Body.Instructions.Add(Instruction.Create(OpCodes.Switch, new[] { switchTarget1, switchTarget2 }));
+            branchy.Body.Instructions.Add(switchTarget1);
+            branchy.Body.Instructions.Add(switchTarget2);
+            branchy.Body.Instructions.Add(returnInstruction);
+            branchy.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch) {
+                TryStart = switchTarget1,
+                TryEnd = switchTarget2,
+                HandlerStart = returnInstruction,
+                HandlerEnd = null,
+                CatchType = module.CorLibTypes.GetTypeRef("System", "Exception")
+            });
+            type.Methods.Add(branchy);
+
+            var recursive = new MethodDefUser("Recursive", MethodSig.CreateStatic(module.CorLibTypes.Int32, module.CorLibTypes.Int32), MethodImplAttributes.IL, MethodAttributes.Private | MethodAttributes.Static);
+            recursive.Body = new CilBody();
+            recursive.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            recursive.Body.Instructions.Add(Instruction.Create(OpCodes.Call, recursive));
+            recursive.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            type.Methods.Add(recursive);
+
+            return new AnalysisFixture { Module = module, Branchy = branchy, Recursive = recursive, Target = target, ReturnOnly = returnOnly };
+        }
+
+        static MethodAnalysis FindAnalysis(ModuleAnalysis module, MethodDef method)
+        {
+            foreach (MethodAnalysis analysis in module.Methods) {
+                if (analysis.Method == method)
+                    return analysis;
+            }
+            return null;
+        }
+
+        static void TestAnalysisRegistersEstimators()
+        {
+            var service = new AnalysisService();
+            var ids = new List<string>();
+            foreach (IProtectionCostEstimator estimator in service.GetEstimators())
+                ids.Add(estimator.ProtectionId);
+            bool all = ids.Contains("rename") && ids.Contains("constants") && ids.Contains("ctrl flow") &&
+                       ids.Contains("ref proxy") && ids.Contains("resources") && ids.Contains("anti tamper") &&
+                       ids.Contains("invalid metadata");
+            Assert(all, "built-in protection estimators registered");
+        }
+
+        static void TestAnalysisMethodFeatures()
+        {
+            var fixture = BuildAnalysisFixture();
+            var service = new AnalysisService();
+            ModuleAnalysis module = service.AnalyzeModule(fixture.Module);
+            MethodAnalysis branchy = FindAnalysis(module, fixture.Branchy);
+            MethodAnalysis recursive = FindAnalysis(module, fixture.Recursive);
+            MethodAnalysis target = FindAnalysis(module, fixture.Target);
+
+            Assert(branchy != null && branchy.Features.HasBody, "method analysis exposes an IL body");
+            Assert(branchy.Features.InstructionCount >= 8, "instruction count extracted");
+            Assert(branchy.Features.BasicBlockCount >= 3, "basic blocks extracted");
+            Assert(branchy.Features.CyclomaticComplexity >= 2, "cyclomatic complexity extracted");
+            Assert(branchy.Features.BranchCount >= 1 && branchy.Features.SwitchCaseCount == 2, "branch and switch counts extracted");
+            Assert(branchy.Features.StringLiteralCount == 1 && branchy.Features.CallCount >= 2, "literal and call counts extracted");
+            Assert(branchy.Features.AllocationSiteCount >= 1, "allocation sites extracted");
+            Assert(branchy.Features.ExceptionHandlerCount == 1 && branchy.Features.MaxExceptionNesting >= 1, "exception nesting extracted");
+            Assert(branchy.Features.LocalCount == 1 && branchy.Features.MaxStack == 4, "locals and max stack extracted");
+            Assert(recursive.Features.IsRecursive, "direct recursion detected");
+            Assert(target.Features.IncomingCallCount >= 1, "incoming call count built");
+        }
+
+        static void TestAnalysisAssemblyFeatures()
+        {
+            var fixture = BuildAnalysisFixture();
+            var service = new AnalysisService();
+            ModuleAnalysis module = service.AnalyzeModule(fixture.Module);
+
+            Assert(module.Features.TypeCount >= 1, "assembly type count extracted");
+            Assert(module.Features.MethodCount >= 4, "assembly method count extracted");
+            Assert(module.Features.TotalIlBytes > 0, "assembly IL size extracted");
+            Assert(module.Features.PublicApiCount >= 2, "public API count extracted");
+        }
+
+        static void TestAnalysisCostEstimates()
+        {
+            var fixture = BuildAnalysisFixture();
+            var service = new AnalysisService();
+            ModuleAnalysis module = service.AnalyzeModule(fixture.Module);
+            MethodAnalysis branchy = FindAnalysis(module, fixture.Branchy);
+            MethodAnalysis target = FindAnalysis(module, fixture.Target);
+
+            ProtectionCostEstimate controlFlow = service.EstimateMethod(branchy, "ctrl flow");
+            Assert(controlFlow != null && controlFlow.ProtectionId == "ctrl flow", "control-flow estimate created");
+            Assert(controlFlow.OutputSizeBytes.Min <= controlFlow.OutputSizeBytes.Max && controlFlow.OutputSizeBytes.Max > 0, "control-flow output range");
+            Assert(controlFlow.BuildTime.Min <= controlFlow.BuildTime.Max, "control-flow build-time range");
+            Assert(controlFlow.SteadyStateOverheadPercent.Min <= controlFlow.SteadyStateOverheadPercent.Max, "control-flow overhead range");
+            Assert(controlFlow.Confidence != ConfidenceLevel.Unknown && controlFlow.Reasons.Count > 0, "control-flow estimate explained");
+            Assert(controlFlow.ObfuscationBenefit.Value > 0, "control-flow benefit scored");
+
+            ProtectionCostEstimate constants = service.EstimateMethod(branchy, "constants");
+            ProtectionCostEstimate emptyConstants = service.EstimateMethod(target, "constants");
+            Assert(constants.OutputSizeBytes.Max > 0, "constants estimate grows with literals");
+            Assert(emptyConstants.OutputSizeBytes.Max == 0, "constants estimate zero without literals");
+
+            ProtectionCostEstimate moduleControlFlow = service.EstimateModule(module, "ctrl flow");
+            Assert(moduleControlFlow.OutputSizeBytes.Max > 0, "module control-flow estimate aggregated");
+            ProtectionCostEstimate antiTamper = service.EstimateModule(module, "anti tamper");
+            Assert(antiTamper.OutputSizeBytes.Max > 0 && antiTamper.ObfuscationBenefit.Value >= 80, "module anti-tamper estimate");
+        }
+
+        static void TestAnalysisModuleReportAndApplicability()
+        {
+            var fixture = BuildAnalysisFixture();
+            var service = new AnalysisService();
+            var ids = new[] { "rename", "ctrl flow", "anti tamper" };
+            ModuleCostReport report = service.EstimateProtections(fixture.Module, ids);
+
+            Assert(report.Module != null && report.Module.Methods.Count >= 4, "report contains module analysis");
+            Assert(report.ProtectionEstimates.Count == ids.Length, "report contains module-level estimates");
+            Assert(report.MethodEstimates.Count == ids.Length * report.Module.Methods.Count, "report contains method-level estimates");
+
+            ProtectionApplicability moduleApplicability = service.EvaluateApplicability("resources", new AnalysisContext { Module = report.Module });
+            ProtectionApplicability methodApplicability = service.EvaluateApplicability("resources", new AnalysisContext { Module = report.Module, Method = report.Module.Methods[0] });
+            Assert(moduleApplicability.IsApplicable, "resources applicable to module");
+            Assert(!methodApplicability.IsApplicable, "resources not applicable to a single method");
+        }
+
+        static void TestAnalysisUnknownProtection()
+        {
+            var fixture = BuildAnalysisFixture();
+            var service = new AnalysisService();
+            ModuleAnalysis module = service.AnalyzeModule(fixture.Module);
+            MethodAnalysis branchy = FindAnalysis(module, fixture.Branchy);
+
+            ProtectionCostEstimate unknown = service.EstimateMethod(branchy, "does not exist");
+            Assert(unknown.Confidence == ConfidenceLevel.Unknown && unknown.Reasons.Count > 0 && unknown.Reasons[0].Code == "GEN0000", "unknown protection estimate explained");
+            ProtectionApplicability applicability = service.EvaluateApplicability("does not exist", new AnalysisContext());
+            Assert(!applicability.IsApplicable, "unknown protection applicability rejected");
+        }
+
+        static void TestAnalysisPlanInteractions()
+        {
+            var fixture = BuildAnalysisFixture();
+            var service = new AnalysisService();
+            var plan = ProtectionPlan.From("ctrl flow", "anti tamper", "constants", "ref proxy");
+            ProtectionPlanReport report = service.EstimatePlan(fixture.Module, plan);
+
+            Assert(report.Plan == plan && report.IndividualEstimates.Count == 4, "plan report contains individual estimates");
+            Assert(report.Interactions.Count >= 2, "plan report contains built-in interactions");
+            bool hasControlFlowAntiTamper = false;
+            bool hasConstantsRefProxy = false;
+            foreach (InteractionEstimate interaction in report.Interactions) {
+                string pair = interaction.FirstProtectionId + "+" + interaction.SecondProtectionId;
+                if (pair == "ctrl flow+anti tamper")
+                    hasControlFlowAntiTamper = true;
+                if (pair == "constants+ref proxy")
+                    hasConstantsRefProxy = true;
+            }
+            Assert(hasControlFlowAntiTamper && hasConstantsRefProxy, "expected interactions detected");
+            Assert(report.CombinedEstimate.OutputSizeBytes.Min <= report.CombinedEstimate.OutputSizeBytes.Max, "combined output range ordered");
+            Assert(report.CombinedEstimate.BuildTime.Min <= report.CombinedEstimate.BuildTime.Max, "combined build-time range ordered");
+            Assert(report.CombinedEstimate.Reasons.Count > 0 && report.CombinedEstimate.ObfuscationBenefit.Value > 0, "combined estimate explained");
+            Assert(report.MethodEstimates.Count == 4 * report.Module.Methods.Count, "plan report contains method estimates");
+        }
+
+        static void TestAnalysisBudgets()
+        {
+            var fixture = BuildAnalysisFixture();
+            var service = new AnalysisService();
+            var plan = ProtectionPlan.From("ctrl flow", "anti tamper");
+            ProtectionPlanReport report = service.EstimatePlan(fixture.Module, plan);
+
+            BudgetEvaluation emptyBudget = service.EvaluateBudgets(report, new AnalysisBudget());
+            Assert(emptyBudget.Passed && emptyBudget.Violations.Count == 0, "empty budget passes");
+            Assert(emptyBudget.Metrics.ContainsKey("outputGrowthPercent") && emptyBudget.Metrics.ContainsKey("startupOverheadPercent"), "budget metrics computed");
+
+            var failingBudget = new AnalysisBudget {
+                MaximumOutputGrowthPercent = 0,
+                MaximumPredictedStartupCostPercent = 0,
+                MaximumHighRiskMethods = 0,
+                MinimumRenameCoveragePercent = 100,
+                MinimumConfidence = ConfidenceLevel.High,
+                HighRiskThreshold = 0
+            };
+            BudgetEvaluation failing = service.EvaluateBudgets(report, failingBudget);
+            bool hasOutput = false, hasStartup = false, hasRisk = false, hasRename = false, hasConfidence = false;
+            foreach (BudgetViolation violation in failing.Violations) {
+                if (violation.Code == "CFXB1001") hasOutput = true;
+                if (violation.Code == "CFXB1002") hasStartup = true;
+                if (violation.Code == "CFXB1003") hasRisk = true;
+                if (violation.Code == "CFXB1004") hasRename = true;
+                if (violation.Code == "CFXB1005") hasConfidence = true;
+            }
+            Assert(!failing.Passed && hasOutput && hasStartup && hasRisk && hasRename && hasConfidence, "budget violations reported with codes");
+        }
+
+        static void TestAnalysisAdvisor()
+        {
+            var fixture = BuildAnalysisFixture();
+            var service = new AnalysisService();
+            var plan = ProtectionPlan.From("rename", "ctrl flow", "anti tamper");
+            var budget = new AnalysisBudget { MaximumOutputGrowthPercent = 0 };
+            ProtectionAdviceReport advice = service.Advise(fixture.Module, plan, new AnalysisWeights(), budget);
+
+            Assert(advice.ModuleAdvice.Count == plan.ProtectionIds.Count, "advisor returns module-level advice");
+            Assert(advice.MethodAdvice.Count == plan.ProtectionIds.Count * advice.Module.Methods.Count, "advisor returns method-level advice");
+            Assert(advice.BudgetEvaluation != null && !advice.BudgetEvaluation.Passed, "advisor attaches budget evaluation");
+            bool antiTamperRecommended = false;
+            bool utilitiesValid = true;
+            foreach (ProtectionAdvice item in advice.ModuleAdvice) {
+                if (item.ProtectionId == "anti tamper" && item.Recommended)
+                    antiTamperRecommended = true;
+                if (item.UtilityScore < -1 || item.UtilityScore > 1 || string.IsNullOrEmpty(item.Recommendation))
+                    utilitiesValid = false;
+            }
+            foreach (ProtectionAdvice item in advice.MethodAdvice) {
+                if (item.UtilityScore < -1 || item.UtilityScore > 1 || string.IsNullOrEmpty(item.Recommendation))
+                    utilitiesValid = false;
+            }
+            Assert(antiTamperRecommended, "advisor recommends high-benefit protection");
+            Assert(utilitiesValid && advice.AverageUtilityScore >= -1 && advice.AverageUtilityScore <= 1, "advisor utility scores are normalized");
+        }
+
+        static void TestAnalysisOptimizationPolicies()
+        {
+            var service = new AnalysisService();
+            ProtectionOptimizationPolicy minimum = service.GetOptimizationPolicy(ProtectionPreset.Minimum);
+            ProtectionOptimizationPolicy normal = service.GetOptimizationPolicy(ProtectionPreset.Normal);
+            ProtectionOptimizationPolicy aggressive = service.GetOptimizationPolicy(ProtectionPreset.Aggressive);
+            ProtectionOptimizationPolicy maximum = service.GetOptimizationPolicy(ProtectionPreset.Maximum);
+            ProtectionOptimizationPolicy fallback = service.GetOptimizationPolicy(ProtectionPreset.None);
+            Assert(minimum.CompatibilityRiskLimit < normal.CompatibilityRiskLimit &&
+                   normal.CompatibilityRiskLimit < aggressive.CompatibilityRiskLimit &&
+                   aggressive.CompatibilityRiskLimit < maximum.CompatibilityRiskLimit, "preset compatibility limits are ordered");
+            Assert(minimum.RelaxedControlFlowIntensity < normal.RelaxedControlFlowIntensity &&
+                   normal.RelaxedControlFlowIntensity < aggressive.RelaxedControlFlowIntensity &&
+                   aggressive.RelaxedControlFlowIntensity < maximum.RelaxedControlFlowIntensity, "preset intensity limits are ordered");
+            Assert(!maximum.AllowUtilityExclusions && !maximum.AllowPerformanceExclusions, "maximum preset keeps protections");
+            Assert(fallback.Preset == ProtectionPreset.Normal, "none preset falls back to normal policy");
+        }
+
+        static void TestAnalysisOptimizePlan()
+        {
+            var fixture = BuildAnalysisFixture();
+            var service = new AnalysisService();
+            var plan = ProtectionPlan.From("rename", "ctrl flow", "constants", "ref proxy", "anti tamper");
+            ModuleAnalysis module = service.AnalyzeModule(fixture.Module);
+
+            ProtectionOptimizationReport minimum = service.OptimizePlan(module, plan, ProtectionPreset.Minimum);
+            int excludes = 0, keeps = 0;
+            bool reasonsPresent = true;
+            foreach (ProtectionOptimizationDecision decision in minimum.Decisions) {
+                if (decision.Action == ProtectionOptimizationAction.Exclude) excludes++;
+                if (decision.Action == ProtectionOptimizationAction.Keep) keeps++;
+                if (string.IsNullOrEmpty(decision.Reason)) reasonsPresent = false;
+            }
+            Assert(excludes > 0 && keeps > 0 && reasonsPresent, "minimum preset excludes low-value method protections");
+            Assert(minimum.ExcludedCount == excludes, "optimization excludes are counted");
+
+            ProtectionOptimizationReport normal = service.OptimizePlan(module, plan, ProtectionPreset.Normal);
+            bool controlFlowTuned = false;
+            foreach (ProtectionOptimizationDecision decision in normal.Decisions) {
+                if (decision.ProtectionId == "ctrl flow" &&
+                    decision.Method.Method == fixture.Branchy &&
+                    decision.Action == ProtectionOptimizationAction.LowerIntensity &&
+                    decision.ParameterName == "intensity" &&
+                    decision.SuggestedValue == "40")
+                    controlFlowTuned = true;
+            }
+            Assert(controlFlowTuned, "normal preset lowers control-flow intensity on exception-heavy methods");
+
+            ProtectionOptimizationReport maximum = service.OptimizePlan(module, plan, ProtectionPreset.Maximum);
+            Assert(maximum.ExcludedCount == 0 && maximum.TunedCount == 0, "maximum preset keeps method protections");
+        }
+
+        static void TestAnalysisOptimizerRespectsUserMarking()
+        {
+            var fixture = BuildAnalysisFixture();
+            var service = new AnalysisService();
+            var plan = ProtectionPlan.From("rename", "ctrl flow", "constants", "ref proxy", "anti tamper");
+            ModuleAnalysis module = service.AnalyzeModule(fixture.Module);
+            var confuserContext = new ConfuserContext();
+            confuserContext.Annotations.Set(fixture.Branchy, ProtectionAnnotations.UserExplicitSettings, true);
+            confuserContext.Annotations.Set(fixture.Branchy.DeclaringType, ProtectionAnnotations.UserExplicitSettings, true);
+            var model = new CostModelContext { ConfuserContext = confuserContext };
+
+            ProtectionOptimizationReport report = service.OptimizePlan(module, plan, ProtectionPreset.Minimum, null, model);
+            bool branchySeen = false, branchyKept = true, recursiveSeen = false, recursiveKept = true;
+            foreach (ProtectionOptimizationDecision decision in report.Decisions) {
+                if (decision.Method.Method == fixture.Branchy) {
+                    branchySeen = true;
+                    if (decision.Action != ProtectionOptimizationAction.Keep ||
+                        decision.Reason == null || decision.Reason.IndexOf("explicitly marked", StringComparison.OrdinalIgnoreCase) < 0)
+                        branchyKept = false;
+                }
+                if (decision.Method.Method == fixture.Recursive) {
+                    recursiveSeen = true;
+                    if (decision.Action != ProtectionOptimizationAction.Keep)
+                        recursiveKept = false;
+                }
+            }
+            Assert(branchySeen && branchyKept, "optimizer keeps explicitly marked method settings");
+            Assert(recursiveSeen && recursiveKept, "optimizer respects explicit declaring type marking");
+        }
+
+        static void TestProjectJsonRoundtrip()
+        {
+            var project = new ConfuserProject {
+                Seed = "json-seed",
+                Debug = true,
+                OutputDirectory = "out",
+                BaseDirectory = "in"
+            };
+            project.ProbePaths.Add("probes");
+            project.PluginPaths.Add("plugin.dll");
+
+            var rule = new Rule("true", ProtectionPreset.Normal, true);
+            var controlFlow = new SettingItem<Protection>("ctrl flow", SettingItemAction.Add);
+            controlFlow["intensity"] = "75";
+            rule.Add(controlFlow);
+            rule.Add(new SettingItem<Protection>("anti debug", SettingItemAction.Remove));
+            project.Rules.Add(rule);
+
+            var packer = new SettingItem<Packer>("compressor", SettingItemAction.Add);
+            packer["compatibility"] = "false";
+            project.Packer = packer;
+
+            var module = new ProjectModule { Path = "app.dll", SNKeyPath = "key.snk", SNKeyPassword = "pwd" };
+            module.Rules.Add(new Rule("name('X')", ProtectionPreset.Minimum, false));
+            project.Add(module);
+
+            project.Analysis.Optimize = true;
+            project.Analysis.Preset = ProtectionPreset.Aggressive;
+            project.Analysis.Weights = new AnalysisWeights { Protection = 0.5, Compatibility = 0.2, RuntimePerformance = 0.15, OutputSize = 0.1, BuildTime = 0.05 };
+            project.Analysis.Budget = new AnalysisBudget {
+                MaximumOutputGrowthPercent = 20,
+                MaximumPredictedStartupCostPercent = 5,
+                MaximumHighRiskMethods = 3,
+                MinimumRenameCoveragePercent = 80,
+                MinimumConfidence = ConfidenceLevel.Medium,
+                HighRiskThreshold = 55
+            };
+
+            string json = ConfuserProjectJson.ToJson(project);
+            ConfuserProject parsed = ConfuserProjectJson.Parse(json);
+            Assert(parsed.Seed == "json-seed" && parsed.Debug && parsed.OutputDirectory == "out" && parsed.BaseDirectory == "in", "JSON project root roundtrip");
+            Assert(parsed.ProbePaths.Count == 1 && parsed.ProbePaths[0] == "probes" && parsed.PluginPaths.Count == 1, "JSON project paths roundtrip");
+            Assert(parsed.Packer != null && parsed.Packer.Id == "compressor" && parsed.Packer["compatibility"] == "false", "JSON packer roundtrip");
+            Assert(parsed.Rules.Count == 1 && parsed.Rules[0].Preset == ProtectionPreset.Normal && parsed.Rules[0].Inherit &&
+                   parsed.Rules[0].Count == 2 && parsed.Rules[0][0].Id == "ctrl flow" && parsed.Rules[0][0]["intensity"] == "75" &&
+                   parsed.Rules[0][1].Action == SettingItemAction.Remove, "JSON rules roundtrip");
+            Assert(parsed.Count == 1 && parsed[0].Path == "app.dll" && parsed[0].SNKeyPath == "key.snk" &&
+                   parsed[0].SNKeyPassword == "pwd" && parsed[0].Rules.Count == 1 &&
+                   parsed[0].Rules[0].Pattern == "name('X')" && !parsed[0].Rules[0].Inherit, "JSON modules roundtrip");
+            Assert(parsed.Analysis.Enabled && parsed.Analysis.Optimize && parsed.Analysis.Preset == ProtectionPreset.Aggressive, "JSON analysis roundtrip");
+            Assert(parsed.Analysis.Weights != null && parsed.Analysis.Weights.Protection == 0.5 &&
+                   parsed.Analysis.Weights.OutputSize == 0.1, "JSON weights roundtrip");
+            Assert(parsed.Analysis.Budget != null &&
+                   parsed.Analysis.Budget.MaximumOutputGrowthPercent == 20 &&
+                   parsed.Analysis.Budget.MaximumPredictedStartupCostPercent == 5 &&
+                   parsed.Analysis.Budget.MaximumHighRiskMethods == 3 &&
+                   parsed.Analysis.Budget.MinimumRenameCoveragePercent == 80 &&
+                   parsed.Analysis.Budget.MinimumConfidence == ConfidenceLevel.Medium &&
+                   parsed.Analysis.Budget.HighRiskThreshold == 55, "JSON budgets roundtrip");
+        }
+
+        static void TestProjectJsonValidation()
+        {
+            ConfuserProject defaults = ConfuserProjectJson.Parse("{\"modules\":[{\"path\":\"a.dll\"}]}");
+            Assert(defaults.BaseDirectory == "." && defaults.OutputDirectory == "output" &&
+                   defaults.Analysis.Enabled && !defaults.Analysis.Optimize, "JSON defaults applied");
+
+            bool rejectedComment = false;
+            try { ConfuserProjectJson.Parse("// comment\n{}"); }
+            catch (Exception) { rejectedComment = true; }
+            Assert(rejectedComment, "JSON comments rejected");
+
+            bool rejectedType = false;
+            try { ConfuserProjectJson.Parse("{\"rules\":{}}"); }
+            catch (ProjectFormatException) { rejectedType = true; }
+            Assert(rejectedType, "JSON property type validated");
+
+            bool rejectedRoot = false;
+            try { ConfuserProjectJson.Parse("[]"); }
+            catch (ProjectFormatException) { rejectedRoot = true; }
+            Assert(rejectedRoot, "JSON root must be an object");
+
+            bool rejectedModule = false;
+            try { ConfuserProjectJson.Parse("{\"modules\":[{}]}"); }
+            catch (ProjectFormatException) { rejectedModule = true; }
+            Assert(rejectedModule, "JSON module requires path");
+        }
 
         static void Assert(bool c, string m) { if (c) Pass(m); else Fail(m); }
         static bool ByteArrayEqual(byte[] a, byte[] b) { if (a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false; return true; }

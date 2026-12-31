@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using Confuser.Core.Project;
+using Confuser.Core.Project.Patterns;
 using Confuser.Core.Services;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
@@ -169,6 +172,12 @@ namespace Confuser.Core {
 
 				context.CheckCancellation();
 
+				// Static analysis pass (estimates only; optionally applies preset optimization)
+				if ((parameters.EnableAnalysis || parameters.EnableOptimization || parameters.AnalysisBudget != null) && !context.PackerInitiated)
+					RunAnalysis(context, parameters.EnableOptimization, parameters.OptimizationPreset, parameters.AnalysisWeights, parameters.AnalysisBudget);
+
+				context.CheckCancellation();
+
 				//7. Run pipeline
 				RunPipeline(pipeline, context);
 
@@ -203,6 +212,233 @@ namespace Confuser.Core {
 					context.Resolver.Clear();
 				context.Logger.Finish(ok);
 			}
+		}
+
+		static readonly string[] AnalysisProtectionOrder = {
+			"rename", "typescramble", "anti debug", "anti dump", "ref proxy", "constants",
+			"resources", "ctrl flow", "anti tamper", "invalid metadata", "integrity", "compressor"
+		};
+
+		static void RunAnalysis(ConfuserContext context, bool optimize, ProtectionPreset? optimizationPreset, AnalysisWeights weights, AnalysisBudget budget) {
+			var analysisService = context.Registry.GetService<IAnalysisService>();
+			if (analysisService == null)
+				return;
+
+			foreach (ModuleDefMD module in context.Modules) {
+				context.CheckCancellation();
+				try {
+					AnalyzeModule(context, analysisService, module, optimize, optimizationPreset, weights, budget);
+				}
+				catch (OperationCanceledException) {
+					throw;
+				}
+				catch (Exception ex) {
+					context.Logger.WarnFormat("[{0}] Analysis failed: {1}", module.Name, ex.Message);
+				}
+			}
+		}
+
+		static void AnalyzeModule(ConfuserContext context, IAnalysisService analysisService, ModuleDefMD module, bool optimize, ProtectionPreset? optimizationPreset, AnalysisWeights weights, AnalysisBudget budget) {
+			var components = new Dictionary<string, ConfuserComponent>(StringComparer.OrdinalIgnoreCase);
+			foreach (IDnlibDef def in module.FindDefinitions()) {
+				ProtectionSettings settings = ProtectionParameters.GetParameters(context, def);
+				if (settings == null)
+					continue;
+				foreach (ConfuserComponent component in settings.Keys) {
+					if (component == null || string.IsNullOrEmpty(component.Id))
+						continue;
+					if (!components.ContainsKey(component.Id))
+						components[component.Id] = component;
+				}
+			}
+			if (context.Packer != null && !components.ContainsKey(context.Packer.Id))
+				components[context.Packer.Id] = context.Packer;
+
+			ModuleAnalysis analysis = analysisService.AnalyzeModule(module);
+			AssemblyFeatureVector features = analysis.Features;
+			context.Logger.InfoFormat("[{0}] Analysis: {1} type(s), {2} method(s), {3} IL byte(s), {4} resource(s), target {5}",
+				module.Name, features.TypeCount, features.MethodCount, features.TotalIlBytes, features.ResourceCount,
+				features.TargetFramework != null ? features.TargetFramework.DisplayName : "Unknown");
+
+			if (components.Count == 0) {
+				context.Logger.InfoFormat("[{0}] Protection plan: none; no cost estimate computed.", module.Name);
+				return;
+			}
+
+			var ids = new List<string>(components.Keys);
+			ids.Sort(CompareAnalysisOrder);
+			var parameterMap = new Dictionary<string, ProtectionParameters>(StringComparer.OrdinalIgnoreCase);
+			foreach (string id in ids)
+				parameterMap[id] = new ProtectionParameters(components[id], new List<IDnlibDef>());
+
+			ProtectionPlan plan = ProtectionPlan.From(ids.ToArray());
+			var model = new CostModelContext {
+				ConfuserContext = context,
+				TargetFramework = features.TargetFramework,
+				Weights = weights
+			};
+			ProtectionPlanReport report = analysisService.EstimatePlan(analysis, plan, parameterMap, model);
+			ProtectionCostEstimate combined = report.CombinedEstimate;
+
+			context.Logger.InfoFormat("[{0}] Protection plan: {1}", module.Name, string.Join(", ", ids.ToArray()));
+			context.Logger.InfoFormat("[{0}] Predicted impact: size {1}..{2} bytes, build {3}..{4} ms, startup {5}..{6}%, steady {7}..{8}%, allocations {9}..{10} bytes",
+				module.Name,
+				SignedBytes(combined.OutputSizeBytes.Min), SignedBytes(combined.OutputSizeBytes.Max),
+				FormatMs(combined.BuildTime.Min), FormatMs(combined.BuildTime.Max),
+				FormatPct(combined.StartupOverheadPercent.Min), FormatPct(combined.StartupOverheadPercent.Max),
+				FormatPct(combined.SteadyStateOverheadPercent.Min), FormatPct(combined.SteadyStateOverheadPercent.Max),
+				SignedBytes(combined.AllocationOverheadBytes.Min), SignedBytes(combined.AllocationOverheadBytes.Max));
+			context.Logger.InfoFormat("[{0}] Predicted risk: compatibility {1}/100, runtime {2}/100, diagnostic {3}/100, benefit {4}/100, confidence {5}",
+				module.Name, combined.CompatibilityRisk.Value, combined.RuntimeRisk.Value, combined.DiagnosticImpact.Value,
+				combined.ObfuscationBenefit.Value, combined.Confidence);
+
+			foreach (ProtectionCostEstimate estimate in report.IndividualEstimates) {
+				context.Logger.DebugFormat("[{0}] Analysis '{1}': size {2}..{3} bytes, build {4}..{5} ms, startup {6}..{7}%, runtime risk {8}/100, compatibility risk {9}/100, benefit {10}/100, confidence {11}",
+					module.Name, estimate.ProtectionId,
+					SignedBytes(estimate.OutputSizeBytes.Min), SignedBytes(estimate.OutputSizeBytes.Max),
+					FormatMs(estimate.BuildTime.Min), FormatMs(estimate.BuildTime.Max),
+					FormatPct(estimate.StartupOverheadPercent.Min), FormatPct(estimate.StartupOverheadPercent.Max),
+					estimate.RuntimeRisk.Value, estimate.CompatibilityRisk.Value,
+					estimate.ObfuscationBenefit.Value, estimate.Confidence);
+			}
+
+			if (report.Interactions.Count > 0) {
+				var summaries = new List<string>();
+				foreach (InteractionEstimate interaction in report.Interactions) {
+					summaries.Add(interaction.FirstProtectionId + " + " + interaction.SecondProtectionId +
+					              " (build x" + FormatMultiplier(interaction.BuildTimeMultiplier) +
+					              ", size x" + FormatMultiplier(interaction.OutputSizeMultiplier) +
+					              ", runtime " + SignedInt(interaction.RuntimeRiskAdjustment) + ")");
+				}
+				context.Logger.InfoFormat("[{0}] Predicted interactions: {1}", module.Name, string.Join("; ", summaries.ToArray()));
+			}
+
+			var methodRisks = new Dictionary<MethodAnalysis, int>();
+			foreach (MethodProtectionCost methodCost in report.MethodEstimates) {
+				if (methodCost.Method == null || methodCost.Estimate == null)
+					continue;
+				int risk = Math.Max(methodCost.Estimate.CompatibilityRisk.Value, methodCost.Estimate.RuntimeRisk.Value);
+				int current;
+				if (!methodRisks.TryGetValue(methodCost.Method, out current) || risk > current)
+					methodRisks[methodCost.Method] = risk;
+			}
+			var riskyMethods = methodRisks
+				.Where(pair => pair.Value >= 50)
+				.OrderByDescending(pair => pair.Value)
+				.ThenBy(pair => pair.Key.Identity != null ? pair.Key.Identity.FullName : string.Empty, StringComparer.Ordinal)
+				.Take(5)
+				.Select(pair => (pair.Key.Identity != null ? pair.Key.Identity.FullName : "?") + " (" + pair.Value + "/100)")
+				.ToList();
+			if (riskyMethods.Count > 0)
+				context.Logger.InfoFormat("[{0}] Highest-risk methods: {1}", module.Name, string.Join("; ", riskyMethods.ToArray()));
+
+			if (budget != null) {
+				BudgetEvaluation budgetEvaluation = analysisService.EvaluateBudgets(report, budget);
+				context.Logger.InfoFormat("[{0}] Budget evaluation: {1} ({2} violation(s))",
+					module.Name, budgetEvaluation.Passed ? "PASS" : "FAIL", budgetEvaluation.Violations.Count);
+				foreach (BudgetViolation violation in budgetEvaluation.Violations)
+					context.Logger.WarnFormat("[{0}] Budget {1}: {2}", module.Name, violation.Code, violation.Message);
+			}
+
+			if (optimize) {
+				ProtectionPreset effectivePreset = optimizationPreset ?? InferPreset(context, module, components);
+				ProtectionOptimizationReport optimization = analysisService.OptimizePlan(analysis, plan, effectivePreset, parameterMap, model);
+				ApplyOptimization(context, module, components, optimization);
+			}
+		}
+
+		static ProtectionPreset InferPreset(ConfuserContext context, ModuleDef module, IDictionary<string, ConfuserComponent> components) {
+			ProtectionPreset result = ProtectionPreset.None;
+			Dictionary<Rule, PatternExpression> rules = context.Annotations.Get<Dictionary<Rule, PatternExpression>>(module, Marker.RulesKey);
+			if (rules != null) {
+				foreach (Rule rule in rules.Keys) {
+					if (rule.Preset > result)
+						result = rule.Preset;
+				}
+			}
+
+			if (result == ProtectionPreset.None) {
+				foreach (ConfuserComponent component in components.Values) {
+					var protection = component as Protection;
+					if (protection != null && protection.Preset > result)
+						result = protection.Preset;
+				}
+			}
+			return result == ProtectionPreset.None ? ProtectionPreset.Normal : result;
+		}
+
+		static void ApplyOptimization(ConfuserContext context, ModuleDefMD module, IDictionary<string, ConfuserComponent> components, ProtectionOptimizationReport optimization) {
+			int exclusions = 0, tunings = 0;
+			foreach (ProtectionOptimizationDecision decision in optimization.Decisions) {
+				if (decision.Action == ProtectionOptimizationAction.Keep || decision.Method == null || decision.Method.Method == null)
+					continue;
+
+				ConfuserComponent component;
+				if (!components.TryGetValue(decision.ProtectionId, out component))
+					continue;
+
+				ProtectionSettings settings = ProtectionParameters.GetParameters(context, decision.Method.Method);
+				if (settings == null || !settings.ContainsKey(component))
+					continue;
+
+				if (decision.Action == ProtectionOptimizationAction.Exclude) {
+					settings.Remove(component);
+					exclusions++;
+					context.Logger.DebugFormat("[{0}] Auto-optimization: excluded '{1}' from {2} ({3})",
+						module.Name, decision.ProtectionId,
+						decision.Method.Identity != null ? decision.Method.Identity.FullName : "?", decision.Reason);
+				}
+				else if (decision.Action == ProtectionOptimizationAction.LowerIntensity && !string.IsNullOrEmpty(decision.ParameterName)) {
+					Dictionary<string, string> arguments = settings[component];
+					if (arguments == null)
+						continue;
+					arguments[decision.ParameterName] = decision.SuggestedValue;
+					tunings++;
+					context.Logger.DebugFormat("[{0}] Auto-optimization: {1} {2} {3}->{4} on {5} ({6})",
+						module.Name, decision.ProtectionId, decision.ParameterName,
+						decision.CurrentValue, decision.SuggestedValue,
+						decision.Method.Identity != null ? decision.Method.Identity.FullName : "?", decision.Reason);
+				}
+			}
+
+			context.Logger.InfoFormat("[{0}] Auto-optimization ({1} preset): {2} exclusion(s), {3} tuning(s) applied.",
+				module.Name, optimization.Preset, exclusions, tunings);
+		}
+
+		static int CompareAnalysisOrder(string first, string second) {
+			int firstOrder = IndexOfAnalysisProtection(first);
+			int secondOrder = IndexOfAnalysisProtection(second);
+			if (firstOrder != secondOrder)
+				return firstOrder.CompareTo(secondOrder);
+			return string.Compare(first, second, StringComparison.OrdinalIgnoreCase);
+		}
+
+		static int IndexOfAnalysisProtection(string protectionId) {
+			for (int i = 0; i < AnalysisProtectionOrder.Length; i++) {
+				if (string.Equals(protectionId, AnalysisProtectionOrder[i], StringComparison.OrdinalIgnoreCase))
+					return i;
+			}
+			return AnalysisProtectionOrder.Length;
+		}
+
+		static string SignedBytes(long value) {
+			return value.ToString("+#,0;-#,0;0", CultureInfo.InvariantCulture);
+		}
+
+		static string SignedInt(int value) {
+			return value.ToString("+0;-0;0", CultureInfo.InvariantCulture);
+		}
+
+		static string FormatMs(TimeSpan value) {
+			return value.TotalMilliseconds.ToString("0.0", CultureInfo.InvariantCulture);
+		}
+
+		static string FormatPct(double value) {
+			return value.ToString("0.00", CultureInfo.InvariantCulture);
+		}
+
+		static string FormatMultiplier(EstimateRange<double> range) {
+			return range.Min.ToString("0.00", CultureInfo.InvariantCulture) + ".." + range.Max.ToString("0.00", CultureInfo.InvariantCulture);
 		}
 
 		/// <summary>

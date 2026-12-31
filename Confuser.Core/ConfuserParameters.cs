@@ -1,5 +1,6 @@
 ﻿using System;
 using Confuser.Core.Project;
+using Confuser.Core.Services;
 
 namespace Confuser.Core {
 	/// <summary>
@@ -31,6 +32,42 @@ namespace Confuser.Core {
 		/// </summary>
 		/// <value>The marker, or <c>null</c> if default marker is used.</value>
 		public Marker Marker { get; set; }
+
+		/// <summary>
+		///     Gets or sets whether the static analysis pass runs before protection.
+		///     The pass only logs estimates and never modifies modules or protection behavior.
+		/// </summary>
+		public bool EnableAnalysis { get; set; }
+
+		/// <summary>
+		///     Gets or sets whether the preset optimizer may adjust protection settings per method
+		///     before the protection pipeline runs.
+		/// </summary>
+		public bool EnableOptimization { get; set; }
+
+		/// <summary>
+		///     Gets or sets the preset used by the optimizer. When <c>null</c>, the preset is inferred
+		///     from the highest preset of the enabled protections.
+		/// </summary>
+		public ProtectionPreset? OptimizationPreset { get; set; }
+
+		/// <summary>
+		///     Gets or sets optional custom utility weights used by the optimizer.
+		/// </summary>
+		public AnalysisWeights AnalysisWeights { get; set; }
+
+		/// <summary>
+		///     Gets or sets optional release budgets evaluated after the analysis pass.
+		/// </summary>
+		public AnalysisBudget AnalysisBudget { get; set; }
+
+		/// <summary>
+		///     Initializes default parameters.
+		/// </summary>
+		public ConfuserParameters() {
+			EnableAnalysis = true;
+			EnableOptimization = false;
+		}
 
 		/// <summary>
 		///     Gets the actual non-null logger.

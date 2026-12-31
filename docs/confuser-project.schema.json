@@ -1,0 +1,114 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/XenocodeRCE/neo-ConfuserEx/master/docs/confuser-project.schema.json",
+  "title": "Neo ConfuserEx project",
+  "description": "JSON project format for Neo ConfuserEx. The legacy XML .crproj format remains supported.",
+  "type": "object",
+  "properties": {
+    "$schema": { "type": "string" },
+    "schemaVersion": { "type": "integer", "minimum": 1 },
+    "seed": { "type": "string", "description": "Random seed used for deterministic output." },
+    "debug": { "type": "boolean", "description": "Generate debug symbols." },
+    "outputDir": { "type": "string", "description": "Output directory relative to baseDir." },
+    "baseDir": { "type": "string", "description": "Base directory for relative paths." },
+    "probePaths": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Additional dependency probe directories."
+    },
+    "pluginPaths": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Plugin assembly paths."
+    },
+    "packer": { "$ref": "#/definitions/component" },
+    "rules": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/rule" }
+    },
+    "modules": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/module" }
+    },
+    "analysis": { "$ref": "#/definitions/analysis" }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "arguments": {
+      "type": "object",
+      "additionalProperties": { "type": ["string", "number", "boolean"] }
+    },
+    "component": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" },
+        "action": { "enum": ["add", "remove"], "default": "add" },
+        "arguments": { "$ref": "#/definitions/arguments" }
+      },
+      "additionalProperties": false
+    },
+    "rule": {
+      "type": "object",
+      "properties": {
+        "pattern": { "type": "string", "default": "true" },
+        "preset": { "enum": ["none", "minimum", "normal", "aggressive", "maximum"], "default": "none" },
+        "inherit": { "type": "boolean", "default": true },
+        "protections": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/component" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "module": {
+      "type": "object",
+      "required": ["path"],
+      "properties": {
+        "path": { "type": "string" },
+        "external": { "type": "boolean", "default": false },
+        "snKey": { "type": "string" },
+        "snKeyPassword": { "type": "string" },
+        "rules": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/rule" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "weights": {
+      "type": "object",
+      "properties": {
+        "protection": { "type": "number" },
+        "compatibility": { "type": "number" },
+        "runtimePerformance": { "type": "number" },
+        "outputSize": { "type": "number" },
+        "buildTime": { "type": "number" }
+      },
+      "additionalProperties": false
+    },
+    "budgets": {
+      "type": "object",
+      "properties": {
+        "maximumOutputGrowthPercent": { "type": "number" },
+        "maximumPredictedStartupCostPercent": { "type": "number" },
+        "maximumHighRiskMethods": { "type": "integer", "minimum": 0 },
+        "minimumRenameCoveragePercent": { "type": "number" },
+        "minimumConfidence": { "enum": ["unknown", "low", "medium", "high"] },
+        "highRiskThreshold": { "type": "integer", "minimum": 0, "maximum": 100, "default": 60 }
+      },
+      "additionalProperties": false
+    },
+    "analysis": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "optimize": { "type": "boolean", "default": false },
+        "preset": { "enum": ["minimum", "normal", "aggressive", "maximum"] },
+        "weights": { "$ref": "#/definitions/weights" },
+        "budgets": { "$ref": "#/definitions/budgets" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

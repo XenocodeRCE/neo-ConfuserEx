@@ -17,6 +17,9 @@ namespace Confuser.CLI {
 			try {
 				bool noPause = false;
 				bool debug = false;
+				bool? enableAnalysisOverride = null;
+				bool? enableOptimizationOverride = null;
+				ProtectionPreset? optimizationPreset = null;
 				string outDir = null;
 				List<string> probePaths = new List<string>();
 				List<string> plugins = new List<string>();
@@ -36,6 +39,21 @@ namespace Confuser.CLI {
 					}, {
 						"debug", "specifies debug symbol generation.",
 						value => { debug = (value != null); }
+					}, {
+						"no-analysis", "disables the static analysis pass before protection.",
+						value => { enableAnalysisOverride = false; }
+					}, {
+						"optimize", "enables automatic preset-based protection optimization.",
+						value => { enableOptimizationOverride = true; }
+					}, {
+						"optimize-preset=", "optimization preset (minimum|normal|aggressive|maximum) and enables optimization.",
+						value => {
+							ProtectionPreset parsed;
+							if (!Enum.TryParse(value, true, out parsed) || parsed == ProtectionPreset.None)
+								throw new ArgumentException("Invalid optimization preset: " + value);
+							optimizationPreset = parsed;
+							enableOptimizationOverride = true;
+						}
 					}
 				};
 
@@ -54,13 +72,12 @@ namespace Confuser.CLI {
 
 				var parameters = new ConfuserParameters();
 
-				if (files.Count == 1 && Path.GetExtension(files[0]) == ".crproj") {
+				if (files.Count == 1 && IsProjectFile(files[0])) {
 					var proj = new ConfuserProject();
 					try {
-						var xmlDoc = new XmlDocument();
-						xmlDoc.Load(files[0]);
-						proj.Load(xmlDoc);
-						proj.BaseDirectory = Path.Combine(Path.GetDirectoryName(files[0]), proj.BaseDirectory);
+						proj = LoadProjectFile(files[0]);
+						if (!string.IsNullOrEmpty(proj.BaseDirectory))
+							proj.BaseDirectory = Path.Combine(Path.GetDirectoryName(files[0]), proj.BaseDirectory);
 					}
 					catch (Exception ex) {
 						WriteLineWithColor(ConsoleColor.Red, "Failed to load project:");
@@ -79,11 +96,8 @@ namespace Confuser.CLI {
 
 					var proj = new ConfuserProject();
 
-					if (Path.GetExtension(files[files.Count - 1]) == ".crproj") {
-						var templateProj = new ConfuserProject();
-						var xmlDoc = new XmlDocument();
-						xmlDoc.Load(files[files.Count - 1]);
-						templateProj.Load(xmlDoc);
+					if (IsProjectFile(files[files.Count - 1])) {
+						var templateProj = LoadProjectFile(files[files.Count - 1]);
 						files.RemoveAt(files.Count - 1);
 
 						foreach (var rule in templateProj.Rules)
@@ -91,9 +105,11 @@ namespace Confuser.CLI {
 						// Propagate seed from template for deterministic reproducibility
 						proj.Seed = templateProj.Seed;
 						proj.Debug = templateProj.Debug;
-						// Propagate plugin paths so CRPROJ-embedded plugins are loaded
+						// Propagate plugin paths so project-embedded plugins are loaded
 						foreach (var pluginPath in templateProj.PluginPaths)
 							proj.PluginPaths.Add(pluginPath);
+						if (templateProj.Analysis != null)
+							proj.Analysis = templateProj.Analysis.Clone();
 					}
 
 					// Generate a ConfuserProject for input modules
@@ -111,6 +127,14 @@ namespace Confuser.CLI {
 					parameters.Project = proj;
 				}
 
+				ProjectAnalysisSettings projectAnalysis = parameters.Project != null && parameters.Project.Analysis != null
+					? parameters.Project.Analysis
+					: new ProjectAnalysisSettings();
+				parameters.EnableAnalysis = enableAnalysisOverride ?? projectAnalysis.Enabled;
+				parameters.EnableOptimization = enableOptimizationOverride ?? projectAnalysis.Optimize;
+				parameters.OptimizationPreset = optimizationPreset ?? projectAnalysis.Preset;
+				parameters.AnalysisWeights = projectAnalysis.Weights;
+				parameters.AnalysisBudget = projectAnalysis.Budget;
 				int retVal = RunProject(parameters);
 
 				if (NeedPause() && !noPause) {
@@ -124,6 +148,25 @@ namespace Confuser.CLI {
 				Console.ForegroundColor = original;
 				Console.Title = originalTitle;
 			}
+		}
+
+		static bool IsProjectFile(string path) {
+			if (string.IsNullOrEmpty(path))
+				return false;
+			if (string.Equals(Path.GetExtension(path), ".crproj", StringComparison.OrdinalIgnoreCase))
+				return true;
+			return ConfuserProjectJson.IsJsonProject(path);
+		}
+
+		static ConfuserProject LoadProjectFile(string path) {
+			if (ConfuserProjectJson.IsJsonProject(path))
+				return ConfuserProjectJson.Load(path);
+
+			var proj = new ConfuserProject();
+			var xmlDoc = new XmlDocument();
+			xmlDoc.Load(path);
+			proj.Load(xmlDoc);
+			return proj;
 		}
 
 		static int RunProject(ConfuserParameters parameters) {
@@ -142,13 +185,16 @@ namespace Confuser.CLI {
 
 		static void PrintUsage() {
 			WriteLine("Usage:");
-			WriteLine("Confuser.CLI -n|noPause <project configuration>");
-			WriteLine("Confuser.CLI -n|noPause -o|out=<output directory> <modules>");
+			WriteLine("Confuser.CLI -n|noPause <project configuration (.crproj|.json)>");
+			WriteLine("Confuser.CLI -n|noPause -o|out=<output directory> <modules> [template.crproj|.json]");
 			WriteLine("    -n|noPause : no pause after finishing protection.");
 			WriteLine("    -o|out     : specifies output directory.");
 			WriteLine("    -probe     : specifies probe directory.");
 			WriteLine("    -plugin    : specifies plugin path.");
 			WriteLine("    -debug     : specifies debug symbol generation.");
+			WriteLine("    -no-analysis : disables the static analysis pass before protection.");
+			WriteLine("    -optimize : enables automatic preset-based protection optimization.");
+			WriteLine("    -optimize-preset=... : optimization preset (minimum|normal|aggressive|maximum).");
 		}
 
 		static void WriteLineWithColor(ConsoleColor color, string txt) {

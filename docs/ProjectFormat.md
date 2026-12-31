@@ -1,9 +1,15 @@
 ConfuserEx Project Format
 =======================
 
-ConfuserEx projects (*.crproj) is an XML formatted document describing the ConfuserEx project.
+ConfuserEx projects can be described in two formats:
 
-For details of the format, please refer to the XML schema at `Confuser.Core\Project\ConfuserPrj.xsd`.
+- legacy XML (`*.crproj`) described below;
+- modern JSON (`*.json` / `*.crjson`) described in the **JSON project format** section.
+
+Both formats map to the same `ConfuserProject` model. The CLI auto-detects the format from the file extension; XML projects remain fully supported.
+
+For details of the XML format, please refer to the XML schema at `Confuser.Core\Project\ConfuserPrj.xsd`.
+For the JSON format, see `docs\confuser-project.schema.json`.
 
 Element `project`
 -----------------
@@ -147,6 +153,88 @@ Here are some example expressions:
 `true`: Matches all items.
 `name('X')`: Matches all items that has name 'X'.
 `member-type('type') and full-name('NS.Type')`: Matches types that have full name 'NS.Type'.
+
+JSON project format
+-------------------
+
+A JSON project maps directly to the XML model and additionally exposes analysis/optimization settings.
+Files use the `.json` (for example `app.confuser.json`) or `.crjson` extension and are auto-detected by `Confuser.CLI`.
+
+```json
+{
+  "seed": "my-seed",
+  "debug": false,
+  "outputDir": "out",
+  "baseDir": "in",
+  "probePaths": [],
+  "pluginPaths": [],
+  "packer": {
+    "id": "compressor",
+    "arguments": { "compatibility": "false" }
+  },
+  "analysis": {
+    "enabled": true,
+    "optimize": true,
+    "preset": "normal",
+    "weights": {
+      "protection": 0.45,
+      "compatibility": 0.30,
+      "runtimePerformance": 0.15,
+      "outputSize": 0.05,
+      "buildTime": 0.05
+    },
+    "budgets": {
+      "maximumOutputGrowthPercent": 20,
+      "maximumPredictedStartupCostPercent": 5,
+      "maximumHighRiskMethods": 0,
+      "minimumRenameCoveragePercent": 85,
+      "minimumConfidence": "medium",
+      "highRiskThreshold": 60
+    }
+  },
+  "rules": [
+    {
+      "pattern": "true",
+      "preset": "normal",
+      "inherit": true,
+      "protections": [
+        { "id": "rename", "arguments": { "renPublic": "false" } },
+        { "id": "ctrl flow", "arguments": { "intensity": 60, "depth": 4 } }
+      ]
+    },
+    {
+      "pattern": "name('Marked')",
+      "inherit": false,
+      "protections": [
+        { "id": "anti debug", "action": "remove" }
+      ]
+    }
+  ],
+  "modules": [
+    {
+      "path": "app.dll",
+      "snKey": "key.snk",
+      "rules": [
+        { "pattern": "member-type('method')", "preset": "normal" }
+      ]
+    }
+  ]
+}
+```
+
+Fields:
+
+- Root: `seed`, `debug`, `outputDir`, `baseDir`, `probePaths`, `pluginPaths`, `packer`, `rules`, `modules`, `analysis`.
+- `packer` / `protections` entries: `id`, optional `action` (`add` or `remove`), optional `arguments` object (scalar string/number/boolean values are converted to strings).
+- `rules`: `pattern`, `preset`, `inherit`, `protections`.
+- `modules`: `path`, `external`, `snKey`, `snKeyPassword`, `rules`.
+- `analysis` (optional; XML projects use defaults/CLI flags):
+  - `enabled` (default `true`), `optimize` (default `false`), `preset` (`minimum|normal|aggressive|maximum`; omitted = infer from rule preset/protections);
+  - `weights` overrides the preset utility weights used by the optimizer;
+  - `budgets` is evaluated after the analysis pass (`CFXB1001`–`CFXB1005` violations are logged as warnings).
+
+CLI flags override the JSON analysis settings: `-no-analysis`, `-optimize`, `-optimize-preset=<preset>`.
+`ConfuserProjectJson.Load` / `Save` / `Parse` / `ToJson` are available programmatically.
 
 Examples
 ----------------
