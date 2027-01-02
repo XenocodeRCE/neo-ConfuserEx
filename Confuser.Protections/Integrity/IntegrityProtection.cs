@@ -9,6 +9,13 @@ namespace Confuser.Protections.Integrity
         public const string _FullId = "Ki.Integrity";
         internal static readonly object ContextKey = new object();
 
+        internal static bool IsIntegrityResourceName(string name)
+        {
+            return !string.IsNullOrEmpty(name) &&
+                   (name.StartsWith("i.m.", System.StringComparison.Ordinal) ||
+                    name.StartsWith("i.k.", System.StringComparison.Ordinal));
+        }
+
         public override string Name
         {
             get { return "Signed integrity manifest"; }

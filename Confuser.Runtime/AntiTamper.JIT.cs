@@ -11,6 +11,9 @@ namespace Confuser.Runtime {
 
 		static uint* ptr;
 		static uint len;
+		static bool fusion;
+		static byte* imageBase;
+		static uint imageSize;
 
 		static compileMethodStd originalStd;
 		static compileMethodThis originalCore;
@@ -22,6 +25,8 @@ namespace Confuser.Runtime {
 			bool f = n.Length > 0 && n[0] == '<';
 			var b = (byte*)Marshal.GetHINSTANCE(m);
 			byte* p = b + *(uint*)(b + 0x3c);
+			imageBase = b;
+			imageSize = *(uint*)(p + 0x18 + 0x38);
 			ushort s = *(ushort*)(p + 0x6);
 			ushort o = *(ushort*)(p + 0x14);
 
@@ -60,6 +65,28 @@ namespace Confuser.Runtime {
 			}
 			Mutation.Crypt(y, d);
 
+			byte[] fk = GetIntegrityKey();
+			fusion = fk != null;
+			if (fk != null && fk.Length >= 16) {
+				bool any = false;
+				for (int i = 0; i < 16; i++)
+					if (fk[i] != 0) { any = true; break; }
+				if (!any)
+					throw new InvalidOperationException("[ConfuserEx Integrity] Invalid signed manifest.");
+				uint k0 = (uint)(fk[0] | (fk[1] << 8) | (fk[2] << 16) | (fk[3] << 24));
+				uint k1 = (uint)(fk[4] | (fk[5] << 8) | (fk[6] << 16) | (fk[7] << 24));
+				uint k2 = (uint)(fk[8] | (fk[9] << 8) | (fk[10] << 16) | (fk[11] << 24));
+				uint k3 = (uint)(fk[12] | (fk[13] << 8) | (fk[14] << 16) | (fk[15] << 24));
+				for (int i = 0; i < 16; i++) {
+					switch (i & 3) {
+						case 0: y[i] ^= k0; break;
+						case 1: y[i] ^= k1; break;
+						case 2: y[i] ^= k2; break;
+						default: y[i] ^= k3; break;
+					}
+				}
+			}
+
 			uint h = 0;
 			uint* u = e;
 			uint oldPl;
@@ -74,10 +101,34 @@ namespace Confuser.Runtime {
 			len = *ptr++;
 
 			PrepareHookMethods();
+			if (fk != null)
+				WarmupIntegrityChecks();
 			if (IsCoreClr())
 				HookCoreClr();
 			else
 				HookFramework(Environment.Version.Major == 4);
+		}
+
+		// Replaced by the protection with calls into the injected integrity runtime.
+		static byte[] GetIntegrityKey() {
+			return null;
+		}
+
+		static int GetMethodDigestCount() {
+			return 0;
+		}
+
+		static int FindMethodDigestIndex(int token) {
+			return 0;
+		}
+
+		static void CopyMethodDigest(int index, IntPtr dest) {
+		}
+
+		static void ComputeMethodHash(IntPtr data, int length, IntPtr dest) {
+		}
+
+		static void WarmupIntegrityChecks() {
 		}
 
 		static bool IsCoreClr() {
@@ -98,11 +149,14 @@ namespace Confuser.Runtime {
 			RuntimeHelpers.PrepareMethod(stub.Method.MethodHandle);
 			findBodyDelegate find = FindBody;
 			RuntimeHelpers.PrepareMethod(find.Method.MethodHandle);
+			keyGetterDelegate keyGetter = GetIntegrityKey;
+			RuntimeHelpers.PrepareMethod(keyGetter.Method.MethodHandle);
 			GC.KeepAlive(frameworkHook);
 			GC.KeepAlive(coreClrHook);
 			GC.KeepAlive(process);
 			GC.KeepAlive(stub);
 			GC.KeepAlive(find);
+			GC.KeepAlive(keyGetter);
 		}
 
 		[DllImport("kernel32.dll")]
@@ -233,8 +287,9 @@ namespace Confuser.Runtime {
 				int ps = IntPtr.Size;
 				byte* il = *(byte**)(p + 2 * ps);
 				uint ilSize = *(uint*)(p + 3 * ps);
-				uint id;
-				if (il != null && IsStub(il, ilSize, out id)) {
+				uint id = 0;
+				bool isStub = il != null && IsStub(il, ilSize, out id);
+				if (isStub) {
 					uint* entry = FindBody(id);
 					if (entry != null) {
 						uint dataLen = *entry;
@@ -253,6 +308,24 @@ namespace Confuser.Runtime {
 
 							var data = (MethodData*)newPtr;
 							byte* body = (byte*)(data + 1);
+							if (fusion) {
+								int index = FindMethodDigestIndex(unchecked((int)data->MetadataToken));
+								if (index <= 0)
+									return unchecked((uint)0x80131500);
+								byte* hash = stackalloc byte[32];
+								byte* expected = stackalloc byte[32];
+								for (int i = 0; i < 32; i++) {
+									hash[i] = 0;
+									expected[i] = 0;
+								}
+								ComputeMethodHash((IntPtr)body, (int)data->ILCodeSize, (IntPtr)hash);
+								CopyMethodDigest(index, (IntPtr)expected);
+								int diff = 0;
+								for (int i = 0; i < 32; i++)
+									diff |= hash[i] ^ expected[i];
+								if (diff != 0)
+									return unchecked((uint)0x80131500);
+							}
 							*(byte**)(p + 2 * ps) = body;
 							*(uint*)(p + 3 * ps) = data->ILCodeSize;
 
@@ -264,6 +337,29 @@ namespace Confuser.Runtime {
 							Marshal.FreeHGlobal((IntPtr)newPtr);
 						}
 					}
+				}
+				else if (fusion && il != null && imageBase != null && il >= imageBase && il < imageBase + imageSize) {
+					int count = GetMethodDigestCount();
+					if (count <= 0)
+						return unchecked((uint)0x80131500);
+					byte* hash = stackalloc byte[32];
+					byte* expected = stackalloc byte[32];
+					for (int i = 0; i < 32; i++)
+						hash[i] = 0;
+					ComputeMethodHash((IntPtr)il, (int)ilSize, (IntPtr)hash);
+					bool allowed = false;
+					for (int index = 1; index <= count && !allowed; index++) {
+						for (int i = 0; i < 32; i++)
+							expected[i] = 0;
+						CopyMethodDigest(index, (IntPtr)expected);
+						int diff = 0;
+						for (int i = 0; i < 32; i++)
+							diff |= hash[i] ^ expected[i];
+						if (diff == 0)
+							allowed = true;
+					}
+					if (!allowed)
+						return unchecked((uint)0x80131500);
 				}
 			}
 			if (coreClr)
@@ -306,6 +402,7 @@ namespace Confuser.Runtime {
 			public readonly uint LocalVars;
 			public readonly uint Options;
 			public readonly uint MulSeed;
+			public readonly uint MetadataToken;
 		}
 
 		[UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -319,6 +416,8 @@ namespace Confuser.Runtime {
 		delegate bool isStubDelegate(byte* il, uint size, out uint id);
 
 		delegate uint* findBodyDelegate(uint id);
+
+		delegate byte[] keyGetterDelegate();
 
 		delegate IntPtr getJitDelegate();
 	}

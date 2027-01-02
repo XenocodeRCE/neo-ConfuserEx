@@ -32,10 +32,13 @@ namespace Confuser.Protections.Resources {
 				ctx.Context.Logger.Debug("Encrypting resources...");
 				bool hasPacker = ctx.Context.Packer != null;
 
-				List<EmbeddedResource> resources = ctx.Module.Resources.OfType<EmbeddedResource>().ToList();
+				List<EmbeddedResource> resources = ctx.Module.Resources.OfType<EmbeddedResource>()
+					.Where(res => !Confuser.Protections.Integrity.IntegrityProtection.IsIntegrityResourceName(res.Name))
+					.ToList();
 			    if (!hasPacker)
 			    {
-			        ctx.Module.Resources.RemoveWhere(res => res is EmbeddedResource);
+			        ctx.Module.Resources.RemoveWhere(res => res is EmbeddedResource &&
+				        !Confuser.Protections.Integrity.IntegrityProtection.IsIntegrityResourceName(res.Name));
 			    }
 
 				// move resources

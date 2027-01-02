@@ -9,7 +9,9 @@ using dnlib.DotNet.Emit;
 namespace Confuser.Protections.ControlFlow {
 	internal enum CFType {
 		Switch,
-		Jump
+		Jump,
+		Flatten,
+		Legacy
 	}
 
 	internal enum PredicateType {
@@ -30,6 +32,7 @@ namespace Confuser.Protections.ControlFlow {
 		public PredicateType Predicate;
 		public RandomGenerator Random;
 		public CFType Type;
+		public FieldDef SecretField;
 
 		public void AddJump(IList<Instruction> instrs, Instruction target) {
 			if (!Method.Module.IsClr40 && JunkCode &&

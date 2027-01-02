@@ -2,19 +2,22 @@ using System;
 using System.Collections.Generic;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using Confuser.Core;
 using dnlib.DotNet;
 
 namespace Confuser.Protections.Integrity
 {
     internal static class IntegrityManifestBuilder
     {
+        public const string DefaultResourcePattern = @"^(?!i\.[mk]\.|integrity\.).*";
+
         public static IList<IntegritySegmentDescriptor> BuildResourceSegments(
             ModuleDef module,
             string resourcePattern)
         {
             var segments = new List<IntegritySegmentDescriptor>();
             var namesSeen = new HashSet<string>(StringComparer.Ordinal);
-            var regex = new Regex(resourcePattern ?? @"^(?!integrity\.).*");
+            var regex = new Regex(resourcePattern ?? DefaultResourcePattern);
 
             var resources = new List<Resource>(module.Resources);
             resources.Sort((a, b) => StringComparer.Ordinal.Compare(a.Name, b.Name));
@@ -54,6 +57,28 @@ namespace Confuser.Protections.Integrity
             }
 
             return segments;
+        }
+
+        public static List<MethodDef> BuildMethodTargets(ConfuserContext context, ModuleDef module)
+        {
+            var targets = new List<MethodDef>();
+            foreach (TypeDef type in module.GetTypes())
+            {
+                if (type == null)
+                    continue;
+                foreach (MethodDef method in type.Methods)
+                {
+                    if (method == null || !method.HasBody || method.Body == null)
+                        continue;
+                    if (method.IsAbstract || method.ImplMap != null ||
+                        (method.Attributes & MethodAttributes.PinvokeImpl) != 0)
+                        continue;
+                    if ((method.ImplAttributes & MethodImplAttributes.CodeTypeMask) != MethodImplAttributes.IL)
+                        continue;
+                    targets.Add(method);
+                }
+            }
+            return targets;
         }
     }
 }

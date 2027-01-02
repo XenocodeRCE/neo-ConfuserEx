@@ -44,6 +44,26 @@ namespace Confuser.Protections.Constants {
 				// Extract parameters
 				moduleCtx.Mode = parameters.GetParameter(context, context.CurrentModule, "mode", Mode.Normal);
 				moduleCtx.DecoderCount = parameters.GetParameter(context, context.CurrentModule, "decoderCount", 5);
+				moduleCtx.Lazy = parameters.GetParameter(context, context.CurrentModule, "lazy", true);
+				moduleCtx.HashEquals = parameters.GetParameter(context, context.CurrentModule, "hashEquals", true);
+				int partitionCount = parameters.GetParameter(context, context.CurrentModule, "partitionCount", 4);
+				if (partitionCount < 1)
+					partitionCount = 1;
+				if (partitionCount > 16)
+					partitionCount = 16;
+				moduleCtx.ChunkCount = partitionCount;
+				moduleCtx.InlineStrings = new List<Tuple<MethodDef, Instruction>>();
+				moduleCtx.InlineNumbers = new List<Tuple<MethodDef, Instruction>>();
+				moduleCtx.PreservedInstructions = new HashSet<Instruction>();
+				if (moduleCtx.Lazy) {
+					moduleCtx.Chunks = new List<List<uint>>();
+					for (int i = 0; i < moduleCtx.ChunkCount; i++)
+						moduleCtx.Chunks.Add(new List<uint>());
+				}
+				if (moduleCtx.Mode == Mode.x86)
+					context.Logger.WarnFormat(
+						"[{0}] Constants mode 'x86' is deprecated and will be removed in a future release; use 'normal' or 'dynamic'.",
+						context.CurrentModule.Name);
 
 				switch (moduleCtx.Mode) {
 					case Mode.Normal:
@@ -57,9 +77,19 @@ namespace Confuser.Protections.Constants {
 						if ((context.CurrentModule.Cor20HeaderFlags & ComImageFlags.ILOnly) != 0)
 							context.CurrentModuleWriterOptions.Cor20HeaderOptions.Flags &= ~ComImageFlags.ILOnly;
 						break;
+					case Mode.Inline:
+						moduleCtx.ModeHandler = new NormalMode();
+						break;
 					default:
 						throw new UnreachableException();
 				}
+
+				if (moduleCtx.HashEquals) {
+					moduleCtx.HashSeed = ((ulong)moduleCtx.Random.NextUInt32() << 32) | moduleCtx.Random.NextUInt32();
+					InjectHashHelpers(context, rt, moduleCtx);
+				}
+				if (moduleCtx.Mode == Mode.Inline)
+					InjectInlineDecoder(context, rt, moduleCtx);
 
 				// Inject helpers
 				MethodDef decomp = compression.GetRuntimeDecompressor(context.CurrentModule, member => {
@@ -70,7 +100,7 @@ namespace Confuser.Protections.Constants {
 				InjectHelpers(context, compression, rt, moduleCtx);
 
 				// Mutate codes
-				MutateInitializer(moduleCtx, decomp);
+				MutateRuntime(moduleCtx, decomp);
 
 				MethodDef cctor = context.CurrentModule.GlobalType.FindStaticConstructor();
 				cctor.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, moduleCtx.InitMethod));
@@ -80,7 +110,10 @@ namespace Confuser.Protections.Constants {
 		}
 
 		void InjectHelpers(ConfuserContext context, ICompressionService compression, IRuntimeService rt, CEContext moduleCtx) {
-			IEnumerable<IDnlibDef> members = InjectHelper.Inject(rt.GetRuntimeType("Confuser.Runtime.Constant"), context.CurrentModule.GlobalType, context.CurrentModule);
+			string runtimeTypeName = moduleCtx.Lazy ? "Confuser.Runtime.ConstantLazy" : "Confuser.Runtime.Constant";
+			string runtimeSimpleName = moduleCtx.Lazy ? "ConstantLazy" : "Constant";
+			TypeDef runtimeType = rt.GetRuntimeType(runtimeTypeName);
+			IEnumerable<IDnlibDef> members = InjectHelper.Inject(runtimeType, context.CurrentModule.GlobalType, context.CurrentModule);
 			foreach (IDnlibDef member in members) {
 				if (member.Name == "Get") {
 					context.CurrentModule.GlobalType.Remove((MethodDef)member);
@@ -90,9 +123,13 @@ namespace Confuser.Protections.Constants {
 					moduleCtx.BufferField = (FieldDef)member;
 				else if (member.Name == "Initialize")
 					moduleCtx.InitMethod = (MethodDef)member;
+				else if (member.Name == "LoadChunk")
+					moduleCtx.LoadChunkMethod = (MethodDef)member;
 				moduleCtx.Name.MarkHelper(member, moduleCtx.Marker, (Protection)Parent);
 			}
 			ProtectionParameters.GetParameters(context, moduleCtx.InitMethod).Remove(Parent);
+			if (moduleCtx.LoadChunkMethod != null)
+				ProtectionParameters.GetParameters(context, moduleCtx.LoadChunkMethod).Remove(Parent);
 
 			var dataType = new TypeDefUser("", moduleCtx.Name.RandomName(), context.CurrentModule.CorLibTypes.GetTypeRef("System", "ValueType"));
 			dataType.Layout = TypeAttributes.ExplicitLayout;
@@ -109,7 +146,7 @@ namespace Confuser.Protections.Constants {
 			context.CurrentModule.GlobalType.Fields.Add(moduleCtx.DataField);
 			moduleCtx.Name.MarkHelper(moduleCtx.DataField, moduleCtx.Marker, (Protection)Parent);
 
-			MethodDef decoder = rt.GetRuntimeType("Confuser.Runtime.Constant").FindMethod("Get");
+			MethodDef decoder = runtimeType.FindMethod("Get");
 			moduleCtx.Decoders = new List<Tuple<MethodDef, DecoderDesc>>();
 			for (int i = 0; i < moduleCtx.DecoderCount; i++) {
 				MethodDef decoderInst = InjectHelper.Inject(decoder, context.CurrentModule);
@@ -122,8 +159,13 @@ namespace Confuser.Protections.Constants {
 					    method.Name == "Value") {
 						decoderInst.Body.Instructions[j] = Instruction.Create(OpCodes.Sizeof, new GenericMVar(0).ToTypeDefOrRef());
 					}
+					else if (instr.OpCode == OpCodes.Call &&
+					         method.DeclaringType.Name == runtimeSimpleName &&
+					         method.Name == "LoadChunk") {
+						instr.Operand = moduleCtx.LoadChunkMethod;
+					}
 					else if (instr.OpCode == OpCodes.Ldsfld &&
-					         method.DeclaringType.Name == "Constant") {
+					         method.DeclaringType.Name == runtimeSimpleName) {
 						if (field.Name == "b") instr.Operand = moduleCtx.BufferField;
 						else throw new UnreachableException();
 					}
@@ -148,32 +190,70 @@ namespace Confuser.Protections.Constants {
 			}
 		}
 
-		void MutateInitializer(CEContext moduleCtx, MethodDef decomp) {
-			moduleCtx.InitMethod.Body.SimplifyMacros(moduleCtx.InitMethod.Parameters);
-			List<Instruction> instrs = moduleCtx.InitMethod.Body.Instructions.ToList();
+		void InjectHashHelpers(ConfuserContext context, IRuntimeService rt, CEContext moduleCtx) {
+			TypeDef hashType = rt.GetRuntimeType("Confuser.Runtime.ConstantHash");
+			IEnumerable<IDnlibDef> members = InjectHelper.Inject(hashType, context.CurrentModule.GlobalType, context.CurrentModule);
+			moduleCtx.HashMethods = new Dictionary<string, MethodDef>();
+			int[] keyIds = { 0, 1 };
+			int[] keys = { unchecked((int)(moduleCtx.HashSeed >> 32)), unchecked((int)moduleCtx.HashSeed) };
+			foreach (MethodDef method in members.OfType<MethodDef>()) {
+				string originalName = method.Name;
+				string key = originalName;
+				if (method.MethodSig != null && method.MethodSig.Params.Count > 0) {
+					ElementType first = method.MethodSig.Params[0].ElementType;
+					if (first == ElementType.String)
+						key = originalName + "_String";
+					else if (first == ElementType.U8)
+						key = originalName + "_Hash";
+				}
+				moduleCtx.HashMethods[key] = method;
+				MutationHelper.InjectKeys(method, keyIds, keys);
+
+				moduleCtx.Name.MarkHelper(method, moduleCtx.Marker, (Protection)Parent);
+				ProtectionParameters.GetParameters(context, method).Remove(Parent);
+			}
+		}
+
+		void InjectInlineDecoder(ConfuserContext context, IRuntimeService rt, CEContext moduleCtx) {
+			TypeDef inlineType = rt.GetRuntimeType("Confuser.Runtime.ConstantInline");
+			MethodDef decoder = InjectHelper.Inject(inlineType.FindMethod("DecodeString"), context.CurrentModule);
+			context.CurrentModule.GlobalType.Methods.Add(decoder);
+			moduleCtx.Name.MarkHelper(decoder, moduleCtx.Marker, (Protection)Parent);
+			ProtectionParameters.GetParameters(context, decoder).Remove(Parent);
+			moduleCtx.InlineDecoderMethod = decoder;
+		}
+
+		void MutateRuntime(CEContext moduleCtx, MethodDef decomp) {
+			MutateMethod(moduleCtx.InitMethod, moduleCtx, decomp);
+			if (moduleCtx.LoadChunkMethod != null)
+				MutateMethod(moduleCtx.LoadChunkMethod, moduleCtx, decomp);
+		}
+
+		void MutateMethod(MethodDef target, CEContext moduleCtx, MethodDef decomp) {
+			target.Body.SimplifyMacros(target.Parameters);
+			List<Instruction> instrs = target.Body.Instructions.ToList();
 			for (int i = 0; i < instrs.Count; i++) {
 				Instruction instr = instrs[i];
 				var method = instr.Operand as IMethod;
-				if (instr.OpCode == OpCodes.Call) {
-					if (method.DeclaringType.Name == "Mutation" &&
-					    method.Name == "Crypt") {
-						Instruction ldBlock = instrs[i - 2];
-						Instruction ldKey = instrs[i - 1];
-						Debug.Assert(ldBlock.OpCode == OpCodes.Ldloc && ldKey.OpCode == OpCodes.Ldloc);
-						instrs.RemoveAt(i);
-						instrs.RemoveAt(i - 1);
-						instrs.RemoveAt(i - 2);
-						instrs.InsertRange(i - 2, moduleCtx.ModeHandler.EmitDecrypt(moduleCtx.InitMethod, moduleCtx, (Local)ldBlock.Operand, (Local)ldKey.Operand));
-					}
-					else if (method.DeclaringType.Name == "Lzma" &&
-					         method.Name == "Decompress") {
-						instr.Operand = decomp;
-					}
+				if (instr.OpCode != OpCodes.Call || method == null)
+					continue;
+				if (method.DeclaringType.Name == "Mutation" && method.Name == "Crypt") {
+					Instruction ldBlock = instrs[i - 2];
+					Instruction ldKey = instrs[i - 1];
+					Debug.Assert(ldBlock.OpCode == OpCodes.Ldloc && ldKey.OpCode == OpCodes.Ldloc);
+					var emitted = moduleCtx.ModeHandler.EmitDecrypt(target, moduleCtx, (Local)ldBlock.Operand, (Local)ldKey.Operand).ToList();
+					int insertAt = i - 2;
+					instrs.RemoveRange(insertAt, 3);
+					instrs.InsertRange(insertAt, emitted);
+					i = insertAt + emitted.Count - 1;
+				}
+				else if (method.DeclaringType.Name == "Lzma" && method.Name == "Decompress") {
+					instr.Operand = decomp;
 				}
 			}
-			moduleCtx.InitMethod.Body.Instructions.Clear();
+			target.Body.Instructions.Clear();
 			foreach (Instruction instr in instrs)
-				moduleCtx.InitMethod.Body.Instructions.Add(instr);
+				target.Body.Instructions.Add(instr);
 		}
 	}
 }

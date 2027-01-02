@@ -25,6 +25,7 @@ namespace Confuser.Protections.AntiTamper {
 		public byte[] ILCode;
 		public byte[] LocalVars;
 		public uint MaxStack;
+		public uint MetadataToken;
 		public uint MulSeed;
 
 		public uint Offset;
@@ -78,6 +79,9 @@ namespace Confuser.Protections.AntiTamper {
 							break;
 						case 5:
 							writer.Write(MulSeed);
+							break;
+						case 6:
+							writer.Write(MetadataToken);
 							break;
 					}
 

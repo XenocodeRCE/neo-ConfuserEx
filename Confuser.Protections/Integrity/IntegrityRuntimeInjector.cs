@@ -47,26 +47,50 @@ namespace Confuser.Protections.Integrity
 
             foreach (var member in members)
             {
-                if (member.Name == "Verify")
-                    ctx.VerifyMethod = (MethodDef)member;
-                if (member.Name == "Initialize")
-                    continue; // startup method, we'll call Verify from it
+                var method = member as MethodDef;
+                if (method != null)
+                {
+                    switch (method.Name)
+                    {
+                        case "Verify": ctx.VerifyMethod = method; break;
+                        case "Enforce": ctx.EnforceMethod = method; break;
+                        case "EnsureManifest": ctx.EnsureManifestMethod = method; break;
+                        case "GetDerivedKey": ctx.GetDerivedKeyMethod = method; break;
+                        case "GetMethodDigestCount": ctx.GetMethodDigestCountMethod = method; break;
+                        case "FindMethodDigestIndex": ctx.FindMethodDigestIndexMethod = method; break;
+                        case "CopyMethodDigest": ctx.CopyMethodDigestMethod = method; break;
+                        case "ComputeMethodHash": ctx.ComputeMethodHashMethod = method; break;
+                        case "WarmupIntegrityChecks": ctx.WarmupIntegrityChecksMethod = method; break;
+                    }
+                }
+                var field = member as FieldDef;
+                if (field != null)
+                {
+                    switch (field.Name)
+                    {
+                        case "verified": ctx.VerifiedField = field; break;
+                        case "enforceRan": ctx.EnforceRanField = field; break;
+                    }
+                }
+            }
 
+            if (ctx.VerifyMethod == null || ctx.EnforceMethod == null ||
+                ctx.EnsureManifestMethod == null || ctx.GetDerivedKeyMethod == null ||
+                ctx.GetMethodDigestCountMethod == null || ctx.FindMethodDigestIndexMethod == null ||
+                ctx.CopyMethodDigestMethod == null || ctx.ComputeMethodHashMethod == null ||
+                ctx.WarmupIntegrityChecksMethod == null ||
+                ctx.VerifiedField == null || ctx.EnforceRanField == null)
+                throw new InvalidOperationException(
+                    "Confuser.Runtime.Integrity entry points not found after injection.");
+
+            foreach (var member in members)
+            {
                 // Mark helpers via INameService for rename exclusion
                 name.MarkHelper(member, marker, parent);
-                // Mark via IMarkerService so ConfuserEx knows these definitions belong to integrity
                 marker.Mark(member, parent);
                 if (member is MethodDef method)
                     ExcludeFromAll(context, method, parent);
             }
-
-            if (ctx.VerifyMethod == null)
-                throw new InvalidOperationException(
-                    "Confuser.Runtime.Integrity.Verify not found after injection.");
-
-            // Also mark/exclude the Verify method
-            name.MarkHelper(ctx.VerifyMethod, marker, parent);
-            ExcludeFromAll(context, ctx.VerifyMethod, parent);
 
             // Mark all static constructors in the injected type hierarchy
             foreach (var member in members)
@@ -75,8 +99,8 @@ namespace Confuser.Protections.Integrity
                     marker.Mark(m, parent);
             }
 
-            // Embed public key resource with fixed name
-            var publicKeyResourceName = "integrity.pk";
+            // Embed public key resource with a build-specific name.
+            var publicKeyResourceName = ctx.PublicKeyResourceName;
             foreach (var res in module.Resources)
                 if (res != null && res.Name == publicKeyResourceName)
                     throw new InvalidOperationException(
@@ -86,23 +110,23 @@ namespace Confuser.Protections.Integrity
                 publicKeyResourceName, ctx.PublicKey,
                 ManifestResourceAttributes.Private));
 
-            // Inject placeholder resource name (will be patched in WriterPhase)
-            // KeyI0-3: manifest resource name (zeroed, patched later)
-            // KeyI4-7: public key resource name
+            // KeyI0-3: manifest resource name, KeyI4-7: public key resource name.
+            // KeyI8 (verification flags) and KeyI9 (reaction) are patched by the phases.
+            var names = new byte[32];
+            var manifestBytes = EncodeName(ctx.ManifestResourceName);
             var pkBytes = EncodeName(publicKeyResourceName);
-            var allBytes = new byte[32];
-            // manifest name bytes left as zeroes (placeholder)
-            Array.Copy(pkBytes, 0, allBytes, 16, 16);
+            Array.Copy(manifestBytes, 0, names, 0, 16);
+            Array.Copy(pkBytes, 0, names, 16, 16);
 
             var keys = new int[8];
             var keyIds = new int[8];
             for (int i = 0; i < 8; i++)
             {
                 keyIds[i] = i;
-                keys[i] = BitConverter.ToInt32(allBytes, i * 4);
+                keys[i] = BitConverter.ToInt32(names, i * 4);
             }
 
-            MutationHelper.InjectKeys(ctx.VerifyMethod, keyIds, keys);
+            MutationHelper.InjectKeys(ctx.EnsureManifestMethod, keyIds, keys);
 
             return members;
         }
@@ -115,10 +139,10 @@ namespace Confuser.Protections.Integrity
 
         static void ExcludeFromAll(ConfuserContext context, MethodDef method, IntegrityProtection parent)
         {
-            // Exclude from rename, constants, ctrl flow, and integrity itself
+            // Empty settings exclude the helper from every later protection (rename, constants, etc.).
             EnsureProtectionParameters(context, method);
             var pp = ProtectionParameters.GetParameters(context, method);
-            pp.Remove(parent); // integrity
+            pp.Remove(parent);
         }
 
         static byte[] EncodeName(string name)

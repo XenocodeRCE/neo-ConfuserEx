@@ -67,6 +67,14 @@ namespace Confuser.Testing
             TestProjectJsonRoundtrip();
             TestProjectJsonValidation();
 
+            Section("Target Guards");
+            TestTargetGuardClassification();
+
+            Section("Constants Protection");
+            TestStringHashVectors();
+            TestProtectionPresetCleanup();
+            TestNewProtectionDiscoverability();
+
             Console.WriteLine();
             Console.WriteLine("Self-Test: ALL PASSED");
             Environment.Exit(0);
@@ -163,8 +171,10 @@ namespace Confuser.Testing
             for (int i = 0; i < ns.Count; i++) { var d = r[ns[i]]; byte[] h; using (var s = SHA256.Create()) h = s.ComputeHash(d); segs.Add(Tuple.Create(i, "EmbeddedResource", ns[i], (long)d.Length, h)); }
             byte[] u; using (var ms = new MemoryStream()) using (var bw = new BinaryWriter(ms, Encoding.UTF8))
             {
-                bw.Write(0x49584543); bw.Write(1); W(bw, bid); W(bw, "SHA256"); bw.Write(segs.Count);
+                bw.Write(0x49584543); bw.Write(2); W(bw, bid); W(bw, "SHA256"); bw.Write(segs.Count);
                 foreach (var s in segs) { bw.Write(s.Item1); W(bw, s.Item2); W(bw, s.Item3); bw.Write(s.Item4); bw.Write(s.Item5.Length); bw.Write(s.Item5); }
+                var seed = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(bid ?? ""));
+                bw.Write(seed.Length); bw.Write(seed);
                 W(bw, "RSA-PKCS1-SHA256"); u = ms.ToArray();
             }
             byte[] sig, pk; using (var rsa = new RSACryptoServiceProvider(2048)) { sig = rsa.SignData(u, typeof(SHA256)); pk = rsa.ExportCspBlob(false); }
@@ -180,8 +190,10 @@ namespace Confuser.Testing
             for (int i = 0; i < ns.Count; i++) { var d = r[ns[i]]; byte[] h; using (var s = SHA256.Create()) h = s.ComputeHash(d); segs.Add(Tuple.Create(i, "EmbeddedResource", ns[i], (long)d.Length, h)); }
             byte[] u; using (var ms = new MemoryStream()) using (var bw = new BinaryWriter(ms, Encoding.UTF8))
             {
-                bw.Write(0x49584543); bw.Write(1); W(bw, bid); W(bw, "SHA256"); bw.Write(segs.Count);
+                bw.Write(0x49584543); bw.Write(2); W(bw, bid); W(bw, "SHA256"); bw.Write(segs.Count);
                 foreach (var s in segs) { bw.Write(s.Item1); W(bw, s.Item2); W(bw, s.Item3); bw.Write(s.Item4); bw.Write(s.Item5.Length); bw.Write(s.Item5); }
+                var seed = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(bid ?? ""));
+                bw.Write(seed.Length); bw.Write(seed);
                 W(bw, "RSA-PKCS1-SHA256"); u = ms.ToArray();
             }
             var sig = rsa.SignData(u, typeof(SHA256)); var pk = rsa.ExportCspBlob(false);
@@ -195,7 +207,7 @@ namespace Confuser.Testing
             if (m == null || m.Length < 4) return 1; int p = 0;
             try
             {
-                if (p + 4 > m.Length || RI(m, ref p) != 0x49584543 || p + 4 > m.Length || RI(m, ref p) != 1) return 2;
+                if (p + 4 > m.Length || RI(m, ref p) != 0x49584543 || p + 4 > m.Length || RI(m, ref p) != 2) return 2;
                 if (!SL(m, ref p) || !SL(m, ref p) || p + 4 > m.Length) return 2;
                 int sc = RI(m, ref p); if (sc < 0 || sc > 65536) return 2;
                 var pr = new List<Tuple<string, long, byte[]>>();
@@ -208,6 +220,7 @@ namespace Confuser.Testing
                     if (p + dl > m.Length) return 2; var dg = new byte[dl]; Array.Copy(m, p, dg, 0, dl); p += dl;
                     pr.Add(Tuple.Create(n, len, dg));
                 }
+                if (p + 4 > m.Length) return 2; int seedLen = RI(m, ref p); if (seedLen < 0 || seedLen > 256 || p + seedLen > m.Length) return 2; p += seedLen;
                 string sa; if (!RL(m, ref p, out sa)) return 2;
                 var sp = new byte[p]; Array.Copy(m, 0, sp, 0, p);
                 if (p + 4 > m.Length) return 2; int sl = RI(m, ref p); if (sl < 0 || sl > 8192 || p + sl > m.Length) return 2;
@@ -684,6 +697,106 @@ namespace Confuser.Testing
             try { ConfuserProjectJson.Parse("{\"modules\":[{}]}"); }
             catch (ProjectFormatException) { rejectedModule = true; }
             Assert(rejectedModule, "JSON module requires path");
+        }
+
+        static void TestTargetGuardClassification()
+        {
+            string location = typeof(Program).Assembly.Location;
+            Assert(TargetGuard.InspectInputFile(location) == InputImageKind.Managed, "managed assembly classified as managed");
+            Assert(TargetGuard.InspectInputFile(Path.Combine(Path.GetTempPath(), "confuser-missing-" + Guid.NewGuid().ToString("N") + ".dll")) == InputImageKind.Missing, "missing input classified");
+
+            using (ModuleDefMD module = ModuleDefMD.Load(location))
+            {
+                Assert(!TargetGuard.IsReadyToRun(module), "IL-only assembly is not ReadyToRun");
+                Assert(!TargetGuard.StripReadyToRun(module), "IL-only assembly is not stripped");
+            }
+
+            string temp = Path.GetTempFileName();
+            try
+            {
+                byte[] marker = {
+                    0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38,
+                    0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
+                    0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18,
+                    0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae
+                };
+                byte[] content = new byte[128];
+                Buffer.BlockCopy(marker, 0, content, 16, marker.Length);
+                File.WriteAllBytes(temp, content);
+                Assert(TargetGuard.InspectInputFile(temp) == InputImageKind.SingleFileBundle, "single-file bundle marker detected");
+
+                var logger = new CapturingLogger();
+                bool rejected = false;
+                try { TargetGuard.EnsureSupportedInput(temp, logger); }
+                catch (ConfuserException) { rejected = true; }
+                Assert(rejected && logger.LastError != null && logger.LastError.IndexOf("single-file", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "single-file bundle rejected with a clear error");
+
+                File.WriteAllBytes(temp, new byte[] { 1, 2, 3 });
+                Assert(TargetGuard.InspectInputFile(temp) == InputImageKind.InvalidPe, "invalid PE classified");
+            }
+            finally
+            {
+                File.Delete(temp);
+            }
+        }
+
+        static void TestStringHashVectors()
+        {
+            Type hashType = typeof(Confuser.Protections.IConstantService).Assembly.GetType("Confuser.Protections.Constants.StringHash", true);
+            System.Reflection.MethodInfo compute = hashType.GetMethod("Compute", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            ulong alpha = (ulong)compute.Invoke(null, new object[] { "alpha", 0x1122334455667788UL });
+            ulong empty = (ulong)compute.Invoke(null, new object[] { "", 0x1122334455667788UL });
+            ulong otherSeed = (ulong)compute.Invoke(null, new object[] { "alpha", 0x1234UL });
+            Assert(alpha == 0x59d2f9a42cae2958UL && empty == 0xc62730991b6b167fUL, "string hash matches expected vectors");
+            Assert(otherSeed == 0x872b2c4830cfecf6UL && alpha != otherSeed, "string hash is seeded");
+        }
+
+        static void TestProtectionPresetCleanup()
+        {
+            System.Reflection.Assembly protections = typeof(Confuser.Protections.IConstantService).Assembly;
+            foreach (string typeName in new[] { "Confuser.Protections.AntiDebugProtection", "Confuser.Protections.AntiDumpProtection" })
+            {
+                Type type = protections.GetType(typeName, true);
+                object instance = Activator.CreateInstance(type, true);
+                ProtectionPreset preset = (ProtectionPreset)type.GetProperty("Preset").GetValue(instance, null);
+                Assert(preset == ProtectionPreset.None, typeName + " is opt-in only");
+            }
+        }
+
+        static void TestNewProtectionDiscoverability()
+        {
+            System.Reflection.Assembly protections = typeof(Confuser.Protections.IConstantService).Assembly;
+            var expected = new[]
+            {
+                new[] { "Confuser.Protections.ApiHideProtection", "api hide" },
+                new[] { "Confuser.Protections.CodeSplittingProtection", "code splitting" }
+            };
+            foreach (string[] pair in expected)
+            {
+                Type type = protections.GetType(pair[0], true);
+                object instance = Activator.CreateInstance(type, true);
+                string id = (string)type.GetProperty("Id").GetValue(instance, null);
+                Assert(id == pair[1], pair[0] + " exposes protection id");
+            }
+        }
+
+        sealed class CapturingLogger : Confuser.Core.ILogger
+        {
+            public string LastError { get; private set; }
+            public void Debug(string msg) { }
+            public void DebugFormat(string format, params object[] args) { }
+            public void Info(string msg) { }
+            public void InfoFormat(string format, params object[] args) { }
+            public void Warn(string msg) { }
+            public void WarnFormat(string format, params object[] args) { }
+            public void WarnException(string msg, Exception ex) { }
+            public void Error(string msg) { LastError = msg; }
+            public void ErrorFormat(string format, params object[] args) { LastError = string.Format(format, args); }
+            public void ErrorException(string msg, Exception ex) { LastError = msg; }
+            public void Progress(int progress, int overall) { }
+            public void EndProgress() { }
+            public void Finish(bool successful) { }
         }
 
         static void Assert(bool c, string m) { if (c) Pass(m); else Fail(m); }

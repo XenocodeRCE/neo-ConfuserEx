@@ -24,6 +24,21 @@ namespace Confuser.Protections.Constants {
 		public EncodeElements Elements;
 		public List<uint> EncodedBuffer;
 
+		public bool Lazy;
+		public int ChunkCount;
+		public List<List<uint>> Chunks;
+		public int NextChunk;
+
+		public bool HashEquals;
+		public ulong HashSeed;
+		public Dictionary<string, MethodDef> HashMethods;
+
+		public MethodDef LoadChunkMethod;
+		public MethodDef InlineDecoderMethod;
+		public List<Tuple<MethodDef, Instruction>> InlineStrings;
+		public List<Tuple<MethodDef, Instruction>> InlineNumbers;
+		public HashSet<Instruction> PreservedInstructions;
+
 		public Mode Mode;
 		public IEncodeMode ModeHandler;
 

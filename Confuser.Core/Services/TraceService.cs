@@ -26,6 +26,13 @@ namespace Confuser.Core.Services {
 				throw new ArgumentNullException("method");
 			return cache.GetValueOrDefaultLazy(method, m => cache[m] = new MethodTrace(m)).Trace();
 		}
+
+		/// <inheritdoc />
+		public MethodTrace TraceFresh(MethodDef method) {
+			if (method == null)
+				throw new ArgumentNullException("method");
+			return new MethodTrace(method).Trace();
+		}
 	}
 
 	/// <summary>
@@ -39,6 +46,16 @@ namespace Confuser.Core.Services {
 		/// <exception cref="InvalidMethodException"><paramref name="method" /> has invalid body.</exception>
 		/// <exception cref="System.ArgumentNullException"><paramref name="method" /> is <c>null</c>.</exception>
 		MethodTrace Trace(MethodDef method);
+
+		/// <summary>
+		///     Traces the stack of the specified method without using the cached result.
+		///     Use this after the method body has been modified by a protection phase.
+		/// </summary>
+		/// <param name="method">The method to trace.</param>
+		/// <returns>The fresh trace result.</returns>
+		/// <exception cref="InvalidMethodException"><paramref name="method" /> has invalid body.</exception>
+		/// <exception cref="System.ArgumentNullException"><paramref name="method" /> is <c>null</c>.</exception>
+		MethodTrace TraceFresh(MethodDef method);
 	}
 
 

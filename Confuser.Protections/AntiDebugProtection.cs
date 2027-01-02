@@ -31,7 +31,7 @@ namespace Confuser.Protections {
 		}
 
 		public override ProtectionPreset Preset {
-			get { return ProtectionPreset.Minimum; }
+			get { return ProtectionPreset.None; }
 		}
 
 		protected override void Initialize(ConfuserContext context) {
@@ -61,6 +61,10 @@ namespace Confuser.Protections {
 
 				foreach (ModuleDef module in parameters.Targets.OfType<ModuleDef>()) {
 					AntiMode mode = parameters.GetParameter(context, module, "mode", AntiMode.Win32);
+					if (mode == AntiMode.Antinet)
+						context.Logger.WarnFormat(
+							"[{0}] Anti-debug mode 'antinet' is deprecated and will be removed in a future release; use 'safe' or 'win32'.",
+							module.Name);
 
 					TypeDef rtType;
 					TypeDef attr = null;

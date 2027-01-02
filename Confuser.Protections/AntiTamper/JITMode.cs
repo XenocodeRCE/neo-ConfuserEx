@@ -46,11 +46,11 @@ namespace Confuser.Protections.AntiTamper {
 			name2 = random.NextUInt32() & 0x7f7f7f7f;
 			key = random.NextUInt32();
 
-			fieldLayout = new byte[6];
-			for (int i = 0; i < 6; i++) {
-				int index = random.NextInt32(0, 6);
+			fieldLayout = new byte[7];
+			for (int i = 0; i < 7; i++) {
+				int index = random.NextInt32(0, 7);
 				while (fieldLayout[index] != 0)
-					index = random.NextInt32(0, 6);
+					index = random.NextInt32(0, 7);
 				fieldLayout[index] = (byte)i;
 			}
 
@@ -116,6 +116,17 @@ namespace Confuser.Protections.AntiTamper {
 			MutationHelper.InjectKeys(defs.OfType<MethodDef>().Single(method => method.Name == "ProcessMethod"),
 			                          new[] { 0 }, new[] { (int)key });
 
+			var integrity = Confuser.Protections.Integrity.IntegrityBridge.GetContext(context, context.CurrentModule);
+			if (integrity != null) {
+				PatchFusionMethod(defs, "GetIntegrityKey", integrity.GetDerivedKeyMethod);
+				PatchFusionMethod(defs, "GetMethodDigestCount", integrity.GetMethodDigestCountMethod);
+				PatchFusionMethod(defs, "FindMethodDigestIndex", integrity.FindMethodDigestIndexMethod);
+				PatchFusionMethod(defs, "CopyMethodDigest", integrity.CopyMethodDigestMethod);
+				PatchFusionMethod(defs, "ComputeMethodHash", integrity.ComputeMethodHashMethod);
+				PatchFusionMethod(defs, "WarmupIntegrityChecks", integrity.WarmupIntegrityChecksMethod);
+			}
+			Confuser.Protections.Integrity.IntegrityBridge.RegisterAntiTamper(context, context.CurrentModule, true);
+
 			MethodDef hookCoreClr = defs.OfType<MethodDef>().Single(method => method.Name == "HookCoreClrEntry");
 			name.SetCanRename(hookCoreClr, false);
 			TargetFrameworkInfo framework = TargetFrameworkInfo.FromModule(context.CurrentModule);
@@ -128,7 +139,7 @@ namespace Confuser.Protections.AntiTamper {
 					FieldDef[] fields = dataType.Fields.ToArray();
 					var layout = fieldLayout.Clone() as byte[];
 					Array.Sort(layout, fields);
-					for (byte j = 0; j < 6; j++)
+					for (byte j = 0; j < 7; j++)
 						layout[j] = j;
 					Array.Sort(fieldLayout, layout);
 					fieldLayout = layout;
@@ -143,6 +154,24 @@ namespace Confuser.Protections.AntiTamper {
 			// MarkHelper assigns random names to methods; the CoreCLR hook is resolved by name at runtime.
 			hookCoreClr.Name = "HookCoreClrEntry";
 			parent.ExcludeMethod(context, cctor);
+		}
+
+		static void PatchFusionMethod(IEnumerable<IDnlibDef> defs, string name, MethodDef target) {
+			if (target == null)
+				return;
+			var method = defs.OfType<MethodDef>().Single(m => m.Name == name);
+			method.Body = new CilBody();
+			method.Body.MaxStack = (ushort)(method.Parameters.Count + 1);
+			for (int i = 0; i < method.Parameters.Count; i++) {
+				switch (i) {
+					case 0: method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0)); break;
+					case 1: method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1)); break;
+					case 2: method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2)); break;
+					default: method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, method.Parameters[i])); break;
+				}
+			}
+			method.Body.Instructions.Add(Instruction.Create(OpCodes.Call, target));
+			method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 		}
 
 		public void HandleMD(AntiTamperProtection parent, ConfuserContext context, ProtectionParameters parameters) {
@@ -224,6 +253,9 @@ namespace Confuser.Protections.AntiTamper {
 				var jitBody = new JITMethodBody();
 				var bodyWriter = new JITMethodBodyWriter(writer.Metadata, method.Body, jitBody, random.NextUInt32(), writer.Metadata.KeepOldMaxStack || method.Body.KeepOldMaxStack);
 				bodyWriter.Write();
+				jitBody.MetadataToken = token.Raw;
+				Confuser.Protections.Integrity.IntegrityBridge.RecordMethodDigest(
+					context, context.CurrentModule, token.Raw, jitBody.ILCode);
 				jitBody.Serialize(id, key, fieldLayout);
 				bodyIndex.Add(id, jitBody);
 
@@ -351,6 +383,7 @@ namespace Confuser.Protections.AntiTamper {
 			stream.Position += 2 + optSize;
 
 			uint encLoc = 0, encSize = 0;
+			var hashSections = new List<KeyValuePair<uint, uint>>();
 			int origSects = -1;
 			if (writer is NativeModuleWriter && writer.Module is ModuleDefMD)
 				origSects = ((ModuleDefMD)writer.Module).Metadata.PEImage.ImageSectionHeaders.Count;
@@ -371,14 +404,22 @@ namespace Confuser.Protections.AntiTamper {
 				else if (nameHash != 0) {
 					uint sectSize = reader.ReadUInt32();
 					uint sectLoc = reader.ReadUInt32();
-					Hash(stream, reader, sectLoc, sectSize);
+					hashSections.Add(new KeyValuePair<uint, uint>(sectSize, sectLoc));
 				}
 				else
 					stream.Position += 8;
 				stream.Position += 16;
 			}
 
+			// Finalize the signed integrity manifest before hashing the sections so the
+			// final manifest bytes are covered by the anti-tamper key.
+			Confuser.Protections.Integrity.IntegrityBridge.NotifyTransformComplete(context, writer, encLoc, (int)encSize);
+			foreach (var section in hashSections)
+				Hash(stream, reader, section.Value, section.Key);
+
 			uint[] key = DeriveKey();
+			byte[] fusionKey = Confuser.Protections.Integrity.IntegrityBridge.GetFusionKey(context, context.CurrentModule);
+			MixFusionKey(key, fusionKey);
 			encSize >>= 2;
 			stream.Position = encLoc;
 			var result = new uint[encSize];
@@ -391,6 +432,23 @@ namespace Confuser.Protections.AntiTamper {
 			Buffer.BlockCopy(result, 0, byteResult, 0, byteResult.Length);
 			stream.Position = encLoc;
 			stream.Write(byteResult, 0, byteResult.Length);
+		}
+
+		static void MixFusionKey(uint[] key, byte[] fusionKey) {
+			if (fusionKey == null || fusionKey.Length < 16)
+				return;
+			uint k0 = (uint)(fusionKey[0] | (fusionKey[1] << 8) | (fusionKey[2] << 16) | (fusionKey[3] << 24));
+			uint k1 = (uint)(fusionKey[4] | (fusionKey[5] << 8) | (fusionKey[6] << 16) | (fusionKey[7] << 24));
+			uint k2 = (uint)(fusionKey[8] | (fusionKey[9] << 8) | (fusionKey[10] << 16) | (fusionKey[11] << 24));
+			uint k3 = (uint)(fusionKey[12] | (fusionKey[13] << 8) | (fusionKey[14] << 16) | (fusionKey[15] << 24));
+			for (int i = 0; i < 16; i++) {
+				switch (i & 3) {
+					case 0: key[i] ^= k0; break;
+					case 1: key[i] ^= k1; break;
+					case 2: key[i] ^= k2; break;
+					default: key[i] ^= k3; break;
+				}
+			}
 		}
 
 		void Hash(Stream stream, BinaryReader reader, uint offset, uint size) {

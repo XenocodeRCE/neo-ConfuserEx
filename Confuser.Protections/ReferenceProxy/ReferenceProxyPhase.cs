@@ -22,9 +22,11 @@ namespace Confuser.Protections.ReferenceProxy {
 			get { return "Encoding reference proxies"; }
 		}
 
+		bool warnedX86;
+
 		RPContext ParseParameters(MethodDef method, ConfuserContext context, ProtectionParameters parameters, RPStore store) {
 			var ret = new RPContext();
-			ret.Mode = parameters.GetParameter(context, method, "mode", Mode.Mild);
+			ret.Mode = parameters.GetParameter(context, method, "mode", Mode.Token);
 			ret.Encoding = parameters.GetParameter(context, method, "encoding", EncodingType.Normal);
 			ret.InternalAlso = parameters.GetParameter(context, method, "internal", false);
 			ret.TypeErasure = parameters.GetParameter(context, method, "typeErasure", false);
@@ -57,6 +59,10 @@ namespace Confuser.Protections.ReferenceProxy {
 				case Mode.Strong:
 					ret.ModeHandler = store.strong ?? (store.strong = new StrongMode());
 					break;
+				case Mode.Token:
+				case Mode.V2:
+					ret.ModeHandler = store.token ?? (store.token = new TokenMode());
+					break;
 				default:
 					throw new UnreachableException();
 			}
@@ -70,6 +76,12 @@ namespace Confuser.Protections.ReferenceProxy {
 					break;
 				case EncodingType.x86:
 					ret.EncodingHandler = store.x86 ?? (store.x86 = new x86Encoding());
+					if (!warnedX86) {
+						warnedX86 = true;
+						context.Logger.WarnFormat(
+							"[{0}] Reference proxy encoding 'x86' is deprecated and will be removed in a future release; use 'normal' or 'expression'.",
+							context.CurrentModule.Name);
+					}
 
 					if ((context.CurrentModule.Cor20HeaderFlags & ComImageFlags.ILOnly) != 0)
 						context.CurrentModuleWriterOptions.Cor20HeaderOptions.Flags &= ~ComImageFlags.ILOnly;
@@ -99,6 +111,7 @@ namespace Confuser.Protections.ReferenceProxy {
 		}
 
 		protected override void Execute(ConfuserContext context, ProtectionParameters parameters) {
+			warnedX86 = false;
 			RandomGenerator random = context.Registry.GetService<IRandomService>().GetRandomGenerator(ReferenceProxyProtection._FullId);
 
 			var store = new RPStore { random = random };
@@ -110,6 +123,9 @@ namespace Confuser.Protections.ReferenceProxy {
 				}
 
 			RPContext ctx = ParseParameters(context.CurrentModule, context, parameters, store);
+
+			if (store.token != null)
+				store.token.Finalize(ctx);
 
 			if (store.mild != null)
 				store.mild.Finalize(ctx);
@@ -155,7 +171,12 @@ namespace Confuser.Protections.ReferenceProxy {
 					if (i - 1 >= 0 && ctx.Body.Instructions[i - 1].OpCode.OpCodeType == OpCodeType.Prefix)
 						continue;
 
+					ctx.InstructionAdvance = 0;
 					ctx.ModeHandler.ProcessCall(ctx, i);
+					if (ctx.InstructionAdvance > 0) {
+						i += ctx.InstructionAdvance;
+						ctx.InstructionAdvance = 0;
+					}
 				}
 			}
 		}
@@ -168,6 +189,7 @@ namespace Confuser.Protections.ReferenceProxy {
 			public NormalEncoding normal;
 			public RandomGenerator random;
 			public StrongMode strong;
+			public TokenMode token;
 			public x86Encoding x86;
 
 			class MethodSigComparer : IEqualityComparer<MethodSig> {

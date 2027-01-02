@@ -17,6 +17,7 @@ using MethodBody = dnlib.DotNet.Writer.MethodBody;
 namespace Confuser.Protections.AntiTamper {
 	internal class NormalMode : IModeHandler {
 		uint c;
+		ConfuserContext context;
 		IKeyDeriver deriver;
 
 		List<MethodDef> methods;
@@ -27,6 +28,7 @@ namespace Confuser.Protections.AntiTamper {
 		uint z;
 
         public void HandleInject(AntiTamperProtection parent, ConfuserContext context, ProtectionParameters parameters) {
+			this.context = context;
 			random = context.Registry.GetService<IRandomService>().GetRandomGenerator(parent.FullId);
 			z = random.NextUInt32();
 			x = random.NextUInt32();
@@ -93,6 +95,7 @@ namespace Confuser.Protections.AntiTamper {
 			cctor.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, initMethod));
 
 			parent.ExcludeMethod(context, cctor);
+			Confuser.Protections.Integrity.IntegrityBridge.RegisterAntiTamper(context, context.CurrentModule, false);
 		}
 
 		public void HandleMD(AntiTamperProtection parent, ConfuserContext context, ProtectionParameters parameters) {
@@ -186,6 +189,7 @@ namespace Confuser.Protections.AntiTamper {
 			stream.Position += 2 + optSize;
 
 			uint encLoc = 0, encSize = 0;
+			var hashSections = new List<KeyValuePair<uint, uint>>();
 			int origSects = -1;
 			if (writer is NativeModuleWriter && writer.Module is ModuleDefMD)
 				origSects = ((ModuleDefMD)writer.Module).Metadata.PEImage.ImageSectionHeaders.Count;
@@ -206,12 +210,16 @@ namespace Confuser.Protections.AntiTamper {
 				else if (nameHash != 0) {
 					uint sectSize = reader.ReadUInt32();
 					uint sectLoc = reader.ReadUInt32();
-					Hash(stream, reader, sectLoc, sectSize);
+					hashSections.Add(new KeyValuePair<uint, uint>(sectSize, sectLoc));
 				}
 				else
 					stream.Position += 8;
 				stream.Position += 16;
 			}
+
+			Confuser.Protections.Integrity.IntegrityBridge.NotifyTransformComplete(context, writer, encLoc, (int)encSize);
+			foreach (var section in hashSections)
+				Hash(stream, reader, section.Value, section.Key);
 
 			uint[] key = DeriveKey();
 			encSize >>= 2;

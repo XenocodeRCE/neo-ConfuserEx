@@ -215,8 +215,9 @@ namespace Confuser.Core {
 		}
 
 		static readonly string[] AnalysisProtectionOrder = {
-			"rename", "typescramble", "anti debug", "anti dump", "ref proxy", "constants",
-			"resources", "ctrl flow", "anti tamper", "invalid metadata", "integrity", "compressor"
+			"rename", "typescramble", "anti debug", "anti dump", "api hide", "code splitting",
+			"ref proxy", "constants", "resources", "ctrl flow", "anti tamper", "invalid metadata",
+			"integrity", "compressor"
 		};
 
 		static void RunAnalysis(ConfuserContext context, bool optimize, ProtectionPreset? optimizationPreset, AnalysisWeights weights, AnalysisBudget budget) {
@@ -502,6 +503,7 @@ namespace Confuser.Core {
 					? frameworkResolver.GetTargetFramework(module)
 					: TargetFrameworkInfo.FromModule(module);
 				context.Logger.InfoFormat("[{0}] Target framework: {1}", module.Name, framework.DisplayName);
+				TargetGuard.LogModuleGuards(module, context.Logger);
 			}
 
 			context.Logger.Info("Resolving dependencies...");
@@ -585,6 +587,10 @@ namespace Confuser.Core {
 
 		static void BeginModule(ConfuserContext context) {
 			context.Logger.InfoFormat("Processing module '{0}'...", context.CurrentModule.Name);
+
+			// ReadyToRun images carry native code that is not protected; write them as
+			// IL-only modules instead of preserving a stale managed native header.
+			TargetGuard.StripReadyToRun(context.CurrentModule);
 
 			context.CurrentModuleWriterListener = new ModuleWriterListener();
 			context.CurrentModuleWriterListener.OnWriterEvent += (sender, e) => context.CheckCancellation();

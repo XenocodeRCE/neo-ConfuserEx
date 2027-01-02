@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using Confuser.Core;
 using Confuser.Core.Services;
@@ -11,7 +11,9 @@ namespace Confuser.Protections.ReferenceProxy {
 	internal enum Mode {
 		Mild,
 		Strong,
-		Ftn
+		Ftn,
+		Token,
+		V2
 	}
 
 	internal enum EncodingType {
@@ -31,6 +33,7 @@ namespace Confuser.Protections.ReferenceProxy {
 		public EncodingType Encoding;
 		public IRPEncoding EncodingHandler;
 		public int InitCount;
+		public int InstructionAdvance;
 		public bool InternalAlso;
 		public IMarkerService Marker;
 		public MethodDef Method;

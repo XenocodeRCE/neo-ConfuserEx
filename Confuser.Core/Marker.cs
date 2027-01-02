@@ -120,7 +120,16 @@ namespace Confuser.Core {
 					continue;
 				}
 
-				ModuleDefMD modDef = module.Resolve(proj.BaseDirectory, context.Resolver.DefaultModuleContext);
+				string inputPath = TargetGuard.GetInputPath(module.Path, proj.BaseDirectory);
+				TargetGuard.EnsureSupportedInput(inputPath, context.Logger);
+				ModuleDefMD modDef;
+				try {
+					modDef = module.Resolve(proj.BaseDirectory, context.Resolver.DefaultModuleContext);
+				}
+				catch (BadImageFormatException ex) {
+					context.Logger.ErrorFormat("Failed to load '{0}': not a valid managed assembly ({1}).", inputPath, ex.Message);
+					throw new ConfuserException(ex);
+				}
 				context.CheckCancellation();
 
 				if (proj.Debug)

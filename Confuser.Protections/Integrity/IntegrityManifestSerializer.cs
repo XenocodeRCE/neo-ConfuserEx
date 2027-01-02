@@ -1,19 +1,22 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Confuser.Protections.Integrity
 {
     internal static class IntegrityManifestSerializer
     {
-        const int Magic = 0x49584543; // "CEXI"
-        const int Version = 1;
+        public const int Magic = 0x49584543; // "CEXI"
+        public const int Version = 2;
+        public const string SignatureAlgorithm = "RSA-PKCS1-SHA256";
 
-        /// <summary>Serialize the signed portion only (without signature).</summary>
+        /// <summary>Serialize the signed portion only (without final signature).</summary>
         public static byte[] SerializeUnsigned(
             string buildId,
             IList<IntegritySegmentDescriptor> segments,
+            byte[] fusionSeed,
             string signatureAlgorithm)
         {
             using (var ms = new MemoryStream())
@@ -25,7 +28,6 @@ namespace Confuser.Protections.Integrity
                 WriteLengthString(bw, buildId ?? "");
                 WriteLengthString(bw, "SHA256");
 
-                // Segments sorted by Id
                 var sorted = new List<IntegritySegmentDescriptor>(segments);
                 sorted.Sort((a, b) => a.Id.CompareTo(b.Id));
 
@@ -40,7 +42,11 @@ namespace Confuser.Protections.Integrity
                     bw.Write(s.Digest);
                 }
 
-                WriteLengthString(bw, signatureAlgorithm ?? "RSA-PKCS1-SHA256");
+                byte[] seed = fusionSeed ?? new byte[0];
+                bw.Write(seed.Length);
+                bw.Write(seed);
+
+                WriteLengthString(bw, signatureAlgorithm ?? SignatureAlgorithm);
                 return ms.ToArray();
             }
         }
@@ -57,6 +63,16 @@ namespace Confuser.Protections.Integrity
             result[pos++] = (byte)((signature.Length >> 24) & 0xff);
             Array.Copy(signature, 0, result, pos, signature.Length);
             return result;
+        }
+
+        public static string ComputeBuildId(IList<IntegritySegmentDescriptor> segments, byte[] fusionSeed)
+        {
+            var payload = SerializeUnsigned("", segments, fusionSeed, SignatureAlgorithm);
+            using (var sha = SHA256.Create())
+            {
+                var hash = sha.ComputeHash(payload);
+                return BitConverter.ToString(hash, 0, 16).Replace("-", "").ToLowerInvariant();
+            }
         }
 
         static void WriteLengthString(BinaryWriter bw, string s)

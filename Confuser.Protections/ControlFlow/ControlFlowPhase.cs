@@ -1,9 +1,11 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using Confuser.Core;
 using Confuser.Core.Services;
 using Confuser.DynCipher;
+using Confuser.Renamer;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 using dnlib.DotNet.MD;
@@ -13,9 +15,58 @@ namespace Confuser.Protections.ControlFlow {
 	internal class ControlFlowPhase : ProtectionPhase {
 		static readonly JumpMangler Jump = new JumpMangler();
 		static readonly SwitchMangler Switch = new SwitchMangler();
+		static readonly FlattenMangler Flatten = new FlattenMangler();
+		static readonly object SecretFieldKey = new object();
+		bool warnedX86;
 
 		public ControlFlowPhase(ControlFlowProtection parent)
 			: base(parent) { }
+
+		FieldDef GetOrCreateSecretField(ConfuserContext context, ModuleDef module) {
+			FieldDef field = context.Annotations.Get<FieldDef>(module, SecretFieldKey);
+			if (field != null)
+				return field;
+
+			var name = context.Registry.GetService<INameService>();
+			var marker = context.Registry.GetService<IMarkerService>();
+			var random = context.Registry.GetService<IRandomService>().GetRandomGenerator(ControlFlowProtection._FullId);
+			field = new FieldDefUser(name.RandomName(), new FieldSig(module.CorLibTypes.Int64)) {
+				IsStatic = true,
+				Access = FieldAttributes.Assembly
+			};
+			module.GlobalType.Fields.Add(field);
+			name.MarkHelper(field, marker, (Protection)Parent);
+
+			MethodDef cctor = module.GlobalType.FindStaticConstructor();
+			if (cctor == null) {
+				cctor = new MethodDefUser(".cctor", MethodSig.CreateStatic(module.CorLibTypes.Void),
+					MethodImplAttributes.IL | MethodImplAttributes.Managed,
+					MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig |
+					MethodAttributes.SpecialName | MethodAttributes.RTSpecialName) {
+					Body = new CilBody()
+				};
+				module.GlobalType.Methods.Add(cctor);
+				marker.Mark(cctor, null);
+			}
+			if (cctor.Body == null)
+				cctor.Body = new CilBody();
+
+			var envType = module.CorLibTypes.GetTypeRef("System", "Environment");
+			var getTick = new MemberRefUser(module, "get_TickCount", MethodSig.CreateStatic(module.CorLibTypes.Int32), envType);
+			long seed = ((long)random.NextUInt32() << 32) ^ random.NextUInt32();
+			var init = new List<Instruction> {
+				Instruction.Create(OpCodes.Call, getTick),
+				Instruction.Create(OpCodes.Conv_I8),
+				Instruction.Create(OpCodes.Ldc_I8, seed),
+				Instruction.Create(OpCodes.Xor),
+				Instruction.Create(OpCodes.Stsfld, field)
+			};
+			for (int i = init.Count - 1; i >= 0; i--)
+				cctor.Body.Instructions.Insert(0, init[i]);
+
+			context.Annotations.Set(module, SecretFieldKey, field);
+			return field;
+		}
 
 		public override ProtectionTargets Targets {
 			get { return ProtectionTargets.Methods; }
@@ -27,8 +78,10 @@ namespace Confuser.Protections.ControlFlow {
 
 		CFContext ParseParameters(MethodDef method, ConfuserContext context, ProtectionParameters parameters, RandomGenerator random, bool disableOpti) {
 			var ret = new CFContext();
-			ret.Type = parameters.GetParameter(context, method, "type", CFType.Switch);
+			ret.Type = parameters.GetParameter(context, method, "type", CFType.Flatten);
 			ret.Predicate = parameters.GetParameter(context, method, "predicate", PredicateType.Normal);
+			if (ret.Type == CFType.Flatten)
+				ret.SecretField = GetOrCreateSecretField(context, context.CurrentModule);
 
 			int rawIntensity = parameters.GetParameter(context, method, "intensity", 60);
 			ret.Intensity = rawIntensity / 100.0;
@@ -43,6 +96,12 @@ namespace Confuser.Protections.ControlFlow {
 			ret.DynCipher = context.Registry.GetService<IDynCipherService>();
 
 			if (ret.Predicate == PredicateType.x86) {
+				if (!warnedX86) {
+					warnedX86 = true;
+					context.Logger.WarnFormat(
+						"[{0}] Control flow predicate 'x86' is deprecated and will be removed in a future release; use 'normal' or 'expression'.",
+						context.CurrentModule.Name);
+				}
 				if ((context.CurrentModule.Cor20HeaderFlags & ComImageFlags.ILOnly) != 0)
 					context.CurrentModuleWriterOptions.Cor20HeaderOptions.Flags &= ~ComImageFlags.ILOnly;
 			}
@@ -70,20 +129,26 @@ namespace Confuser.Protections.ControlFlow {
 		}
 
 		protected override void Execute(ConfuserContext context, ProtectionParameters parameters) {
+			warnedX86 = false;
 			bool disabledOpti = DisabledOptimization(context.CurrentModule);
 			RandomGenerator random = context.Registry.GetService<IRandomService>().GetRandomGenerator(ControlFlowProtection._FullId);
 
 			foreach (MethodDef method in parameters.Targets.OfType<MethodDef>().WithProgress(context.Logger))
 				if (method.HasBody && method.Body.Instructions.Count > 0) {
-					ProcessMethod(method.Body, ParseParameters(method, context, parameters, random, disabledOpti));
+					CFContext cf = ParseParameters(method, context, parameters, random, disabledOpti);
+					if (cf.Type == CFType.Flatten && context.CurrentModule.GlobalType.FindStaticConstructor() == method)
+						continue;
+					ProcessMethod(method.Body, cf);
 					context.CheckCancellation();
 				}
 		}
 
 		static ManglerBase GetMangler(CFType type) {
-			if (type == CFType.Switch)
-				return Switch;
-			return Jump;
+			if (type == CFType.Jump)
+				return Jump;
+			if (type == CFType.Flatten)
+				return Flatten;
+			return Switch;
 		}
 
 		void ProcessMethod(CilBody body, CFContext ctx) {

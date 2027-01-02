@@ -65,29 +65,25 @@ namespace Confuser.Protections {
 				if (!parameters.Targets.Any())
 					return;
 
-				Mode mode;
-				Mode? configuredMode = parameters.GetParameter<Mode?>(context, context.CurrentModule, "mode", null);
-				if (configuredMode.HasValue) {
-					mode = configuredMode.Value;
+				if (!context.CurrentModule.IsILOnly && context.CurrentModule.VTableFixups == null) {
+					context.Logger.WarnFormat(
+						"[{0}] Mixed-mode module: anti-tamper only covers managed IL; native code is left untouched.",
+						context.CurrentModule.Name);
 				}
-				else if (context.CurrentModule.Kind == ModuleKind.Dll && context.CurrentModule.IsClr20) {
-					// CLR 2.0 JITs callers (and peeks at callee method headers) before running
-					// the module initializer, so section-encrypting modes cannot decrypt methods
-					// in time for CLR 2.x libraries. The JIT hook mode works on these targets.
-					mode = Mode.JIT;
+				if (TargetGuard.IsReadyToRun(context.CurrentModule)) {
+					context.Logger.WarnFormat(
+						"[{0}] ReadyToRun image detected: anti-tamper requires IL-only output; native R2R code is discarded.",
+						context.CurrentModule.Name);
 				}
-				else {
-					mode = Mode.Anti;
-				}
+
+				Mode mode = ResolveMode(context, parameters);
+				context.Logger.DebugFormat("[{0}] Anti-tamper mode: {1}", context.CurrentModule.Name, mode);
 				IModeHandler modeHandler;
 				switch (mode) {
 					case Mode.Normal:
 						modeHandler = new NormalMode();
 						break;
-                    case Mode.Anti:
-                        modeHandler = new AntiMode();
-                        break;
-                    case Mode.JIT:
+					case Mode.JIT:
 						modeHandler = new JITMode();
 						break;
 					default:
@@ -119,9 +115,41 @@ namespace Confuser.Protections {
 			}
 		}
 
-		enum Mode {
+		internal static Mode ResolveMode(ConfuserContext context, ProtectionParameters parameters) {
+			string configured = parameters.GetParameter(context, context.CurrentModule, "mode", "auto");
+			if (string.IsNullOrEmpty(configured))
+				configured = "auto";
+			switch (configured.Trim().ToLowerInvariant()) {
+				case "auto":
+					if (context.CurrentModule.Kind == ModuleKind.Dll && context.CurrentModule.IsClr20) {
+						// CLR 2.0 JITs callers (and peeks at callee method headers) before running
+						// the module initializer, so section-encrypting modes cannot decrypt methods
+						// in time for CLR 2.x libraries. The JIT hook mode works on these targets.
+						return Mode.JIT;
+					}
+					if (TargetFrameworkInfo.FromModule(context.CurrentModule).IsModernDotNet) {
+						// CoreCLR (including .NET 5-10) uses the JIT hook mode by default.
+						return Mode.JIT;
+					}
+					return Mode.Normal;
+				case "normal":
+					return Mode.Normal;
+				case "jit":
+					return Mode.JIT;
+				case "anti":
+					context.Logger.WarnFormat(
+						"[{0}] Anti-tamper mode 'anti' was removed (it never differed from 'normal'); using 'normal'. " +
+						"Use mode=auto or mode=jit for JIT-level integrity.",
+						context.CurrentModule.Name);
+					return Mode.Normal;
+				default:
+					throw new ConfuserException(
+						new ArgumentException("Invalid anti-tamper mode '" + configured + "'. Expected auto, normal or jit."));
+			}
+		}
+
+		internal enum Mode {
 			Normal,
-            Anti,
 			JIT
 		}
 	}

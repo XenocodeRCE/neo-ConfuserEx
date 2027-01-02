@@ -143,7 +143,7 @@ namespace Confuser.Core.Services {
 			estimate.BuildTimeMultiplier = Range(1.05, 1.15);
 			estimate.RuntimeRiskAdjustment = 4;
 			estimate.Confidence = ConfidenceLevel.Low;
-			AddReason(estimate, "IX1601", "Integrity hashing and anti-tamper both add startup work and modify the final module layout.", 6);
+			AddReason(estimate, "IX1601", "Signed anti-tamper fusion binds the integrity manifest key to the encrypted section and authenticates each method body at JIT time; both modify the final module layout.", 6);
 		}
 	}
 

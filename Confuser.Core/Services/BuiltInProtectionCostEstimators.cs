@@ -371,10 +371,11 @@ namespace Confuser.Core.Services {
 
 			int intensity = Clamp(GetIntParameter(parameters, context, method.Method, "intensity", 60), 0, 100);
 			int depth = Clamp(GetIntParameter(parameters, context, method.Method, "depth", 4), 0, 16);
-			string type = GetStringParameter(parameters, context, method.Method, "type", "Switch");
+			string type = GetStringParameter(parameters, context, method.Method, "type", "Flatten");
 			bool jump = string.Equals(type, "Jump", StringComparison.OrdinalIgnoreCase);
+			bool flatten = string.Equals(type, "Flatten", StringComparison.OrdinalIgnoreCase);
 
-			double factor = (jump ? 1.15 : 1.35) + (intensity / 100.0) * 1.4 + Math.Min(depth, 8) * 0.03;
+			double factor = (jump ? 1.15 : flatten ? 1.55 : 1.35) + (intensity / 100.0) * 1.4 + Math.Min(depth, 8) * 0.03;
 			if (features.SwitchCaseCount > 0 || features.BasicBlockCount > 16)
 				factor += 0.15;
 			factor = Clamp(factor, 1.05, 4.5);
@@ -429,7 +430,7 @@ namespace Confuser.Core.Services {
 			estimate.ObfuscationBenefit = new BenefitScore(benefit, ConfidenceLevel.Medium);
 			estimate.Confidence = (features.ExceptionHandlerCount > 0 || features.IsAsyncStateMachine) ? ConfidenceLevel.Low : ConfidenceLevel.Medium;
 
-			AddReason(estimate, "CF0010", features.BasicBlockCount + " basic block(s), " + features.BranchCount + " branch instruction(s), intensity=" + intensity + ", depth=" + depth + ".", benefit);
+			AddReason(estimate, "CF0010", features.BasicBlockCount + " basic block(s), " + features.BranchCount + " branch instruction(s), type=" + type + ", intensity=" + intensity + ", depth=" + depth + ".", benefit);
 			if (features.ExceptionHandlerCount > 0)
 				AddReason(estimate, "CF0011", "Exception handlers complicate control-flow flattening.", 10, "Consider using a lighter control-flow configuration.");
 			if (features.HotPathLikelihood >= 0.5)
@@ -456,31 +457,37 @@ namespace Confuser.Core.Services {
 				return estimate;
 			}
 
-			string mode = GetStringParameter(parameters, context, method.Method, "mode", "Mild");
+			string mode = GetStringParameter(parameters, context, method.Method, "mode", "Token");
 			string encoding = GetStringParameter(parameters, context, method.Method, "encoding", "Normal");
 			bool strong = string.Equals(mode, "Strong", StringComparison.OrdinalIgnoreCase);
-			bool x86 = string.Equals(encoding, "x86", StringComparison.OrdinalIgnoreCase);
+			bool token = string.Equals(mode, "Token", StringComparison.OrdinalIgnoreCase) ||
+			             string.Equals(mode, "V2", StringComparison.OrdinalIgnoreCase);
+			bool x86 = !token && string.Equals(encoding, "x86", StringComparison.OrdinalIgnoreCase);
 
-			long minBytes = features.CallCount * (strong ? 32L : 16L);
-			long maxBytes = features.CallCount * (strong ? 128L : 64L) + (x86 ? 64 : 0);
+			long minBytes = features.CallCount * (strong ? 32L : token ? 20L : 16L);
+			long maxBytes = features.CallCount * (strong ? 128L : token ? 72L : 64L) + (x86 ? 64 : 0);
 			if (strong && features.CallCount > 0) {
 				minBytes += 64;
 				maxBytes += 256;
 			}
+			else if (token && features.CallCount > 0) {
+				minBytes += 32;
+				maxBytes += 160;
+			}
 			estimate.OutputSizeBytes = Bytes(minBytes, maxBytes);
-			double perCall = strong ? 0.004 : 0.002;
+			double perCall = strong ? 0.004 : token ? 0.0025 : 0.002;
 			estimate.BuildTime = TimeMs(features.CallCount * perCall * 0.5, features.CallCount * perCall * 2.0);
 
 			double hot = 0.5 + features.HotPathLikelihood;
-			double minOverhead = features.CallCount * 0.02 * hot;
-			double maxOverhead = features.CallCount * 0.2 * hot + features.LoopCount * 0.03;
+			double minOverhead = features.CallCount * (token ? 0.025 : 0.02) * hot;
+			double maxOverhead = features.CallCount * (token ? 0.22 : 0.2) * hot + features.LoopCount * 0.03;
 			estimate.SteadyStateOverheadPercent = Percent(minOverhead, maxOverhead);
 			estimate.StartupOverheadPercent = Percent(0, Math.Min(0.5, maxOverhead * 0.05));
 			estimate.AllocationOverheadBytes = Bytes(0, strong ? features.CallCount * 24L : 0);
 
 			estimate.CompatibilityRisk = Risk(6, ConfidenceLevel.Low,
 				new RiskFactor("RP1001", "Proxy signatures repeat parameter types and can interact with reflection", 6));
-			int runtimeRisk = Clamp((int)(8 + features.CallCount * 0.8 + features.HotPathLikelihood * 30 + (strong ? 8 : 0)), 0, 100);
+			int runtimeRisk = Clamp((int)(8 + features.CallCount * 0.8 + features.HotPathLikelihood * 30 + (strong ? 8 : token ? 4 : 0)), 0, 100);
 			var runtimeFactors = new List<RiskFactor>();
 			runtimeFactors.Add(new RiskFactor("RP2001", features.CallCount + " call site(s) may lose inlining opportunities", Clamp((int)(features.CallCount * 0.8), 0, 100)));
 			if (features.HotPathLikelihood >= 0.5)
@@ -579,6 +586,21 @@ namespace Confuser.Core.Services {
 			get { return "anti tamper"; }
 		}
 
+		static bool IsAutoJit(ModuleDef module, string mode) {
+			if (string.Equals(mode, "JIT", StringComparison.OrdinalIgnoreCase))
+				return true;
+			if (!string.Equals(mode, "Auto", StringComparison.OrdinalIgnoreCase) || module == null)
+				return false;
+			if (module.Kind == ModuleKind.Dll && module.IsClr20)
+				return true;
+			try {
+				return TargetFrameworkInfo.FromModule(module).IsModernDotNet;
+			}
+			catch {
+				return false;
+			}
+		}
+
 		public override ProtectionCostEstimate EstimateMethod(MethodAnalysis method, ProtectionParameters parameters, CostModelContext context) {
 			var estimate = new ProtectionCostEstimate(ProtectionId);
 			MethodFeatureVector features = method.Features;
@@ -589,7 +611,7 @@ namespace Confuser.Core.Services {
 			}
 
 			string mode = GetStringParameter(parameters, context, method.Method, "mode", "Auto");
-			bool jit = string.Equals(mode, "JIT", StringComparison.OrdinalIgnoreCase);
+			bool jit = IsAutoJit(method.Method != null ? method.Method.Module : null, mode);
 			estimate.BuildTime = TimeMs(Math.Max(0.005, features.IlBytes * 0.0004), Math.Max(0.01, features.IlBytes * 0.002));
 			estimate.OutputSizeBytes = Bytes(features.IlBytes / 4L, features.IlBytes + 0);
 			estimate.StartupOverheadPercent = Percent(0, jit ? 0.05 : 0.2);
@@ -624,7 +646,7 @@ namespace Confuser.Core.Services {
 			string mode = "Auto";
 			if (context != null && context.ConfuserContext != null && parameters != null && module.Module != null)
 				mode = GetStringParameter(parameters, context, module.Module, "mode", mode);
-			bool jit = string.Equals(mode, "JIT", StringComparison.OrdinalIgnoreCase) || string.Equals(mode, "Auto", StringComparison.OrdinalIgnoreCase) && module.Module != null && module.Module.Kind == ModuleKind.Dll && module.Module.IsClr20;
+			bool jit = IsAutoJit(module.Module, mode);
 
 			long ilBytes = features.TotalIlBytes;
 			estimate.OutputSizeBytes = Bytes(ilBytes / 2, ilBytes + features.MethodCount * 32L);
@@ -772,19 +794,19 @@ namespace Confuser.Core.Services {
 			var estimate = new ProtectionCostEstimate(ProtectionId);
 			AssemblyFeatureVector features = module.Features;
 			long payload = features.TotalIlBytes + features.ResourceBytes;
-			estimate.OutputSizeBytes = Bytes(2048 + features.ResourceCount * 32L, 8192 + features.ResourceCount * 64L);
-			estimate.BuildTime = TimeMs(0.5 + payload / 1048576.0 * 5, 2.0 + payload / 1048576.0 * 20);
-			estimate.StartupOverheadPercent = Percent(0.1 + Math.Min(2.0, payload / 1048576.0 * 0.4), 0.5 + Math.Min(4.0, payload / 1048576.0 * 1.2));
+			estimate.OutputSizeBytes = Bytes(4096 + features.ResourceCount * 32L + features.MethodCount * 40L, 16384 + features.ResourceCount * 64L + features.MethodCount * 72L);
+			estimate.BuildTime = TimeMs(0.8 + payload / 1048576.0 * 8, 3.0 + payload / 1048576.0 * 30);
+			estimate.StartupOverheadPercent = Percent(0.2 + Math.Min(2.5, payload / 1048576.0 * 0.5), 0.8 + Math.Min(5.0, payload / 1048576.0 * 1.5));
 			estimate.SteadyStateOverheadPercent = Percent(0, 0.1);
-			estimate.CompatibilityRisk = Risk(features.IsStrongNamed ? 8 : 4, ConfidenceLevel.Low,
-				new RiskFactor("IN1001", "Integrity manifest verification depends on stable resources and load order", features.IsStrongNamed ? 8 : 4));
-			estimate.RuntimeRisk = Risk(12, ConfidenceLevel.Low,
-				new RiskFactor("IN2001", "Signature and resource hashing add startup work", 12));
+			estimate.CompatibilityRisk = Risk(features.IsStrongNamed ? 12 : 8, ConfidenceLevel.Low,
+				new RiskFactor("IN1001", "Integrity manifest verification depends on stable resources, load order and file-based PE verification", features.IsStrongNamed ? 12 : 8));
+			estimate.RuntimeRisk = Risk(16, ConfidenceLevel.Low,
+				new RiskFactor("IN2001", "Signed manifest, resource, per-method IL and PE hashing add startup work", 16));
 			estimate.DiagnosticImpact = Risk(25, ConfidenceLevel.Medium,
 				new RiskFactor("IN2101", "Integrity failures are reported through a custom runtime path", 25));
-			estimate.ObfuscationBenefit = new BenefitScore(70, ConfidenceLevel.Medium);
+			estimate.ObfuscationBenefit = new BenefitScore(78, ConfidenceLevel.Medium);
 			estimate.Confidence = ConfidenceLevel.Low;
-			AddReason(estimate, "IN0010", "Hashing covers " + features.ResourceCount + " resource(s) and the module payload.", 0);
+			AddReason(estimate, "IN0010", "Signed manifest covers " + features.ResourceCount + " resource(s), " + features.MethodCount + " method body(ies) and the PE image; reactions are configurable.", 0);
 			return estimate;
 		}
 	}
